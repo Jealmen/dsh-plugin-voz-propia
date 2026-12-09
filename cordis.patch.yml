@@ -1,0 +1,7 @@
+# Capa de bundle del plugin de voz propio: lo registra por nombre de paquete
+# para que Node encuentre el codigo instalado. Sin `config:`, porque el plugin
+# no necesita ajustes de despliegue: la voz, el endpoint de ASR y el de TTS son
+# valores fijos del modulo (y se cambian aqui, no en Ajustes).
+- insert:
+    - id: voz-propia
+      name: 'dsh-plugin-voz-propia'
