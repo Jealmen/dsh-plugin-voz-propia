@@ -200,8 +200,9 @@ ones.
 ## HTTP routes
 
 Registered on the harness web server. **They are not authenticated.** Each handler
-only accepts requests whose remote address is loopback (`127.0.0.1`, `::1`) and
-answers `403` with `{"error":"solo desde esta maquina"}` to any other origin. There is
+only accepts requests whose remote address is loopback (`127.0.0.1`, `::1` and the
+mapped `::ffff:127.0.0.1`) and answers `403` with `{"error":"solo desde esta maquina"}`
+to any other origin. There is
 no token. So on a machine where the harness is reachable from the network, so are
 these routes: keep the bind address on loopback.
 
