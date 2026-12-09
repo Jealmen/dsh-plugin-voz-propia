@@ -545,7 +545,9 @@ window.__ModuleLoader__.load({
         t = t.replace(/\bde\s+el\b/gi, 'del')
         t = t.replace(/\ba\s+el\b/gi, 'al')
 
-        // Teléfono: se deletrea por grupos ("más cinco ocho, cuatro uno dos, ...").
+        // Teléfono: se deletrea por grupos ("más cinco ocho. cuatro uno dos. ...").
+        // Los grupos van con punto y espacio, no con coma: la coma deja pausas de
+        // ~0,30 s y los grupos se pegan; el punto da ~0,90 s y se entienden.
         // Va tras humanizar para que las reglas de palabras repetidas no lo toquen.
         t = t.replace(/\+\d[\d \t().\-]{5,}\d/g, function (todo) {
           var grupos = String(todo).replace(/^\+/, '').split(/[\s.\-()]+/).filter(function (g) { return g })
@@ -553,7 +555,7 @@ window.__ModuleLoader__.load({
           var deletreo = grupos.map(function (grupo) {
             return String(grupo).split('').map(function (d) { return DIGITOS[d] || d }).join(' ')
           })
-          return 'más ' + deletreo.join(', ')
+          return 'más ' + deletreo.join('. ')
         })
         // Multiplicación: "2 * 3" -> "2 por 3" (si no, la cursiva se come el asterisco).
         // El lookahead permite cadenas: "2 * 3 * 4" -> "2 por 3 por 4".
