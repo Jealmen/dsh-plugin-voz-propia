@@ -286,8 +286,8 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- red
 
-    function pedirAsr(wav) {
-      return fetch(RUTA_ASR, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav })
+    function pedirAsr(wav, senal) {
+      return fetch(RUTA_ASR, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: wav, signal: senal })
         .then(function (r) {
           if (!r.ok) return r.text().then(function (t) { throw new Error('ASR ' + r.status + ': ' + t.slice(0, 160)) })
           return r.json()
@@ -814,6 +814,7 @@ window.__ModuleLoader__.load({
       var temporizadorGuardado = React.useRef(null)
       var generacion = React.useRef(0)   // invalida bucles viejos al parar o reiniciar
       var cancelarActual = React.useRef(null) // cancela la reproduccion en curso
+      var abortarAsr = React.useRef(null) // aborta la transcripcion en curso (✕)
 
       // Al desmontar (cambio de sesión, recarga) no puede quedar nada vivo.
       React.useEffect(function () {
@@ -821,6 +822,7 @@ window.__ModuleLoader__.load({
           activo.current = false
           generacion.current += 1
           if (cancelarActual.current) { try { cancelarActual.current() } catch (e) {} cancelarActual.current = null }
+          if (abortarAsr.current) { try { abortarAsr.current.abort() } catch (e) {} abortarAsr.current = null }
           if (pararMedidor.current) { try { pararMedidor.current() } catch (e) {} pararMedidor.current = null }
         }
       }, [])
@@ -921,6 +923,11 @@ window.__ModuleLoader__.load({
           try { cancelarActual.current() } catch (e) {}
           cancelarActual.current = null
         }
+        // Si está transcribiendo, no se espera a que termine: se corta el POST.
+        if (abortarAsr.current) {
+          try { abortarAsr.current.abort() } catch (e) {}
+          abortarAsr.current = null
+        }
         setEstado('apagado')
         ponerDetalle('')
       }
@@ -983,12 +990,35 @@ window.__ModuleLoader__.load({
             if (sordoRef.current) continue
 
             setEstado('pensando'); ponerDetalle('transcribiendo…')
-            var texto = await pedirAsr(frase.wav)
+            var controlAsr = null
+            try { controlAsr = typeof AbortController !== 'undefined' ? new AbortController() : null } catch (e) { controlAsr = null }
+            abortarAsr.current = controlAsr
+            var texto = ''
+            try {
+              texto = await pedirAsr(frase.wav, controlAsr ? controlAsr.signal : undefined)
+            } catch (e) {
+              if (e && e.name === 'AbortError') return // ✕ durante la transcripción
+              throw e
+            } finally {
+              if (abortarAsr.current === controlAsr) abortarAsr.current = null
+            }
+            // ✕ o micrófono apagado durante la transcripción: la frase no se envía.
+            var motivoAsr = motivoAborto(miGen)
+            if (motivoAsr) {
+              if (motivoAsr === 'sordo') continue
+              return
+            }
             if (!texto) { ponerDetalle('no entendí nada'); await esperar(700); continue }
 
             var base = await pedirUltima().catch(function () { return { texto: '', indice: -1 } })
             var acciones = props.inputActions
             if (!acciones || !acciones.setDraft || !acciones.submit) throw new Error('sin inputActions')
+            // La cancelación también puede llegar mientras se pide el índice base.
+            var motivoAntes = motivoAborto(miGen)
+            if (motivoAntes) {
+              if (motivoAntes === 'sordo') continue
+              return
+            }
             acciones.setDraft(texto)
             acciones.submit()
             ponerDetalle('«' + texto.slice(0, 60) + '»')

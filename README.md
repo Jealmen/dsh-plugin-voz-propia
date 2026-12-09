@@ -36,25 +36,82 @@ against a real session of 697 messages. Submitting still works from the client w
   to yourself does not trigger it.
 - **Configurable sensitivity**: live level meter, in dBFS, with a threshold line and
   a *Suggest* button that sets the threshold above your own noise floor. The sliders
-  save themselves 400 ms after you let go; the panel also keeps a **Guardar** button.
+  save themselves 400 ms after you stop moving them; the panel also keeps a
+  **Guardar** button.
 - **Two independent silences**: mute the **microphone** (it stops listening but keeps
   reading replies) and mute the **voice** (keeps working, answers in writing).
 - **Barge-in**: speak over a playing answer and it stops and listens again. It
   deliberately does **not** listen while the agent is thinking, so a long task is
   never cut in half.
 - **Cancellable**: **✕** cuts the sentence that is playing, closes the microphone and
-  stops waiting for the reply.
+  stops waiting for the reply; pressing the label again starts one loop, not two.
 - **Output device selector** (`setSinkId`), so audio goes to your headphones and not
   to the default speakers.
-- **Speaks like a person**: times (`15:45` → "las quince cuarenta y cinco"), dates (`9/12/2026` → "el nueve de diciembre de dos mil veintiséis"), phone numbers in groups, and `2 * 3` as "2 por 3"; markdown, tables, code, Windows paths and URLs are never
-  read out loud, and a small dictionary turns technical names into plain words.
-  With a non-Spanish voice the dictionary is skipped and only paths, file names and
-  functions are cleaned.
+- **Speaks like a person**: times, dates, durations, phone numbers and
+  multiplications are turned into words; markdown, tables, code, Windows paths and
+  URLs are never read out loud ([details](#numbers-names-and-markdown)).
 - **Non-invasive UI**: a small pill you can drag anywhere; the conversation and the
   reasoning stay visible the whole time.
 - **Spanish-first, not Spanish-only**: any edge-tts voice and any
   DeepSeek-compatible ASR endpoint can be configured in `config.json` (the ⚙ panel
-  only edits the sensitivity settings).
+  only edits the four sensitivity sliders).
+
+## Numbers, names and markdown
+
+Before synthesis, the reply is cleaned. With a Spanish voice (`voz` starting with
+`es`, the default), figures are turned into words:
+
+| In the reply | Read aloud |
+|---|---|
+| `15:45` | las quince cuarenta y cinco |
+| `9:00` | las nueve en punto |
+| `13:05` / `13:10` | las trece y cinco / las trece diez |
+| `12:00` / `13:00` | las doce del mediodía / las trece en punto |
+| `00:00` / `00:30` | las doce de la noche / las doce y media de la noche |
+| `7:30 pm` | las siete y media de la tarde |
+| `9:00 am` / `9:00 pm` | las nueve de la mañana / las nueve de la noche |
+| `12:00 am` / `12:30 pm` | las doce de la noche / las doce y media de la tarde |
+| `00:01:30` | un minuto y medio |
+| `01:02:03` | una hora, dos minutos y tres segundos |
+| `9/12/2026`, `2026-12-09`, `9-12-2026` | el nueve de diciembre de dos mil veintiséis |
+| `9/12/26` | el nueve de diciembre de dos mil veintiséis |
+| `9/12/86` | el nueve de diciembre de mil novecientos ochenta y seis |
+| `+58 412-1234567` | más cinco ocho. cuatro uno dos. uno dos tres cuatro cinco seis siete |
+| `2 * 3` | 2 por 3 |
+
+The rules behind it:
+
+- **Hours**: `HH:MM`, 24-hour or with `am`/`pm` (also `a.m.`/`p.m.`). An exact hour
+  says "en punto", `:15` "y cuarto", `:30` "y media"; minutes below 10 take "y" and
+  the rest are read straight (`13:10` → "las trece diez"). `00:00` and `24:00` are
+  "las doce de la noche", `12:00` is "las doce del mediodía". With `am`/`pm`: morning,
+  except 12 am ("de la noche"); with `pm` it is "de la tarde" up to 7 and "de la
+  noche" from 8, and 12 pm is "del mediodía" on the hour and "de la tarde" otherwise.
+  An impossible time (`24:30`) is left as it is. The full stop of `pm.` is kept, so
+  two sentences do not run together.
+- **Durations**: `HH:MM:SS` is read as a duration, never as a clock time
+  (`00:01:30` → "un minuto y medio"). The rule runs before the hour one.
+- **Dates**: `d/m/yyyy`, ISO `yyyy-mm-dd` and `d-m-yyyy`. A two-digit year below 30
+  becomes 20xx and from 30 upwards 19xx (`26` → 2026, `86` → 1986). When the second
+  number is above 12 the two are swapped (`9/13/2026` → 13 September). An impossible
+  date (`32/12/2026`) is left as it is, and the dot is never used as a date
+  separator.
+- **Phone numbers**: they need the leading `+`. Each group is spelled digit by digit
+  and the groups are separated by a **period**, not a comma: measured on the audio, a
+  comma leaves ~0.30 s of pause and the groups run together, a period ~0.91 s and
+  they are understood. Spaces, dots, hyphens and parentheses separate groups, so
+  `+1 (555) 123-4567` works too.
+- **Multiplication**: only the asterisk changes; the digits stay digits
+  (`2 * 3` → "2 por 3", `2*3` and `2 * 3 * 4` included).
+- **Markdown, paths and names**: headings, bold, italics, bullets, numbered lists,
+  tables, code, images and links are removed, a URL becomes "un enlace", and a
+  Windows path becomes the file and its folder (`C:\proyecto\notas\TAREAS.md` →
+  "TAREAS en notas"). A small dictionary turns technical names into plain words; it
+  replaces whole words only, so `myconfig.json` is not broken and is read as "el
+  archivo myconfig".
+- **Any other voice**: the dictionary and *all* the number rules above are skipped, so
+  figures stay as figures and edge-tts reads them. Paths, file names, functions and
+  markdown are still cleaned — and `2 * 3` then loses the asterisk ("2 3").
 
 ## Requirements
 
@@ -78,7 +135,7 @@ python -m pip install edge-tts  # in the interpreter the harness will use
 Put the key in the **harness** environment: it is read per request, not copied.
 
 ```powershell
-setx DEEPSEEK_API_KEY "sk-..."   # Windows: applies to new shells
+setx DEEPSEEK_API_KEY "sk-..."   # Windows: new processes only, so restart the harness
 ```
 ```bash
 export DEEPSEEK_API_KEY=sk-...   # bash/zsh
@@ -139,27 +196,32 @@ It is created on first save, and `GET /voz/config` returns its path as `ruta`.
 Reinstalling the plugin replaces that directory, so keep a copy of the values you
 have tuned.
 
-The ⚙ panel writes the sensitivity keys; the rest are file-only. The loop re-reads
-`config.json` every ~4 s, so a value changed by hand (or with a slider) applies
-without reloading the page.
+The ⚙ panel writes four of the eight keys: `umbralVoz`, `minVozMs`, `silencioMs` and
+`umbralInterrupcion`. `interrupcionMs`, `graciaMs`, `esperaSinVozMs` and `voz` are
+also accepted by `POST /voz/config` but have no control in the panel, so in practice
+they are edited in the file. The loop re-reads `config.json` every ~4 s (it asks
+`GET /voz/config`, which re-reads the file), so a value changed by hand applies to the
+next phrase without reloading the page, and without restarting the harness.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `umbralVoz` | `0.03` | RMS above which you are considered to be talking (slider range 0.005–0.2; *Suggest* clamps to 0.008) |
-| `minVozMs` | `200` | sustained voice before a phrase is accepted; low on purpose, because the transcription — not the duration — decides what is real (slider 200–2000) |
+| `umbralVoz` | `0.03` | RMS above which you are considered to be talking (slider range 0.005–0.2; *Suggest* clamps to 0.008–0.2) |
+| `minVozMs` | `200` | sustained voice before a phrase is accepted; low on purpose, because the transcription — not the duration — decides what is real (slider 200–2000; below 200 only by editing the file) |
 | `silencioMs` | `1000` | silence that closes the phrase (slider 400–4000) |
-| `umbralInterrupcion` | `0.06` | RMS to interrupt a playing answer (slider 0.02–0.3; always ≥ `umbralVoz × 1.1`) |
+| `umbralInterrupcion` | `0.06` | RMS to interrupt a playing answer (slider 0.02–0.3; the effective one is always ≥ `umbralVoz × 1.1`) |
 | `interrupcionMs` | `450` | how long that has to last |
 | `graciaMs` | `700` | grace period at the start of playback, so it does not cut itself |
-| `esperaSinVozMs` | `12000` | give up waiting for voice and keep listening |
+| `esperaSinVozMs` | `12000` | stop waiting for voice, say so, and keep listening |
 | `voz` | `es-VE-SebastianNeural` | any edge-tts voice, e.g. `en-US-AvaNeural` |
 | `pythonEdge` | `""` | Python interpreter with `edge-tts`; empty = `EDGE_TTS_PYTHON`, then `python` on Windows and `python3` elsewhere |
 | `asrUrl` | `https://api.deepseek.com/v1/tools/asr` | any DeepSeek-compatible ASR endpoint |
 | `asrClaveEntorno` | `DEEPSEEK_API_KEY` | environment variable holding the key |
 
 `asrUrl`, `pythonEdge` and `asrClaveEntorno` are **file-only**: `POST /voz/config`
-does not accept them, because letting a local caller repoint `asrUrl` would hand over
-your API key. Change them in `config.json` and restart the harness.
+ignores them, because letting a local caller repoint `asrUrl` would hand over your
+API key. Change them in `config.json`; they are picked up on the next config read
+(at most ~4 s while the loop runs, and always before the next phrase), so no restart
+is needed.
 
 The API key is **never** stored by the plugin: it is read from the environment (or
 from DSH's own `credentials` service).
@@ -177,12 +239,12 @@ you start it.
 |---|---|
 | label | starts / stops the loop. It reads `Hablar` when stopped, then `Activo`, `Escuchando…`, `Pensando…`, `Hablando…`, `Sin micrófono` or `Error` |
 | **⚙** | sensitivity, live meter, output device |
-| **🎤 / 🚫** | microphone off: it stops listening (and keeps reading replies) |
+| **🎤 / 🚫** | microphone off: it stops listening (and keeps reading replies). The barge-in monitor still listens while an answer plays, so you can still cut it |
 | **🔊 / 🔇** | voice off: it keeps working, answers in writing |
-| **✕** | ends the loop **and what it is doing**: cuts the sentence being played, closes the microphone and stops waiting for the reply. Starting again runs one loop, not two |
+| **✕** | ends the loop: cuts the sentence being played, closes the microphone and stops waiting for the reply. Starting again runs one loop, not two |
 | `Guardar` / `Cerrar` | inside the ⚙ panel: save now / close the panel |
 
-Under the label there is a small detail line with what is happening ("te escucho",
+Next to the label there is a small detail line with what is happening ("te escucho",
 "transcribiendo…", "no te oí: acerca el micrófono o baja el umbral").
 
 The dot: green listening, red recording, amber thinking, blue speaking, grey
@@ -195,16 +257,18 @@ pressing it toggles the loop). The position is remembered in `localStorage`
 
 With the microphone muted the pill turns grey and keeps polling every 1200 ms: it
 reads any reply that appears **after** you muted it, and does not re-read the older
-ones.
+ones. It compares the message `indice`, so two identical answers in a row are both
+read.
 
 ## HTTP routes
 
 Registered on the harness web server. **They are not authenticated.** Each handler
 only accepts requests whose remote address is loopback (`127.0.0.1`, `::1` and the
-mapped `::ffff:127.0.0.1`) and answers `403` with `{"error":"solo desde esta maquina"}`
-to any other origin. There is
-no token. So on a machine where the harness is reachable from the network, so are
-these routes: keep the bind address on loopback.
+mapped `::ffff:127.0.0.1`) and answers `403` with
+`{"error":"solo desde esta maquina"}` to any other address. There is no token and no
+`Host` check, so any process on this machine can call them; anything that reaches
+them through a local reverse proxy also arrives as loopback. Keep the harness bound
+to loopback.
 
 | Route | Method | Body | Returns |
 |---|---|---|---|
@@ -213,14 +277,19 @@ these routes: keep the bind address on loopback.
 | `/voz/asr` | POST | raw WAV | `{ text, bytes }` |
 | `/voz/decir` | POST | `{ text, voz? }` | `audio/mpeg` |
 | `/voz/config` | GET | — | `{ config, ruta }` |
-| `/voz/config` | POST | the eight client settings | `{ ok, config, ruta }` (writes `config.json`) |
+| `/voz/config` | POST | the eight editable keys | `{ ok, config, ruta }` (writes `config.json`) |
+
+`POST /voz/config` accepts `umbralVoz`, `minVozMs`, `silencioMs`,
+`umbralInterrupcion`, `interrupcionMs`, `graciaMs`, `esperaSinVozMs` and `voz`, and
+silently ignores any other key; a numeric key given something that is not a number is
+dropped, so `NaN` never reaches the file.
 
 Limits and errors: `/voz/asr` answers `400` for a body under 1000 bytes and `500`
 when no key is found; `/voz/decir` answers `400` without `text` and silently
 truncates it to 4000 characters; `/voz/ultima` answers `404` with
 `{"error":"sin sesion"}` when there is no session; any method other than GET or POST
 on `/voz/config` gets `405`. Request bodies over 32 MiB (ASR), 1 MiB (`decir`) or
-64 KiB (`config`) are refused.
+64 KiB (`config`) are refused with `500`.
 
 The client polls every 500 ms (800 ms after a failed poll), compares the message
 `indice` rather than the text — so an answer identical to the previous one is still
@@ -244,15 +313,45 @@ yet; if the answer is HTML instead of JSON, the host half did not load — the h
 fails, `python -m edge_tts` is not installed in the interpreter the harness uses, or
 `pythonEdge` points nowhere.
 
-**It talks to itself / cuts the answer.** Raise `umbralInterrupcion` or `graciaMs`;
-with speakers instead of headphones this is the usual cause.
+**It talks to itself / cuts the answer.** Raise `umbralInterrupcion`, or `graciaMs`:
+with speakers instead of headphones this is the usual cause. Remember that the
+effective threshold is `max(umbralInterrupcion, umbralVoz × 1.1)`, so once `umbralVoz`
+is above `umbralInterrupcion / 1.1` (0.055 with the defaults) it is the voice
+threshold that decides, and raising `umbralInterrupcion` alone does nothing.
 
 **It wakes up when I mutter.** Raise `umbralVoz` with the meter in front of you, or
 press *Suggest* while speaking softly.
 
-**A phrase is thrown away.** Past 30 s the recording is discarded with "fue demasiado
-larga: habla en trozos" instead of being sent in half; below `minVozMs` it is
-discarded as "fue muy corto: repite la frase".
+**A phrase is thrown away.** Past 30 s of voice the recording is discarded with "fue
+demasiado larga: habla en trozos" instead of being sent in half; below `minVozMs` it
+is discarded as "fue muy corto: repite la frase"; after `esperaSinVozMs` (12 s) of
+silence it says "no te oí: acerca el micrófono o baja el umbral" and keeps listening,
+and an empty transcription shows "no entendí nada".
+
+### Bluetooth headsets and dictation quality
+
+If the microphone is a Bluetooth headset, Windows drops it to the phone profile (HFP):
+narrowband, mono, ~16 kHz and less level. That single cause gives two symptoms.
+**Quality**: final consonants are the first thing to go — saying **"entiendes"** can
+arrive as **"entiende"**, and **"veintiséis"** as **"veintitrés"**. **Level**: phrases
+arrive cut in half, so a paragraph cannot be dictated in one go: with less level the
+voice detector falls below its threshold, decides you have gone quiet and closes the
+phrase early. It is neither the plugin nor the recognizer — the audio already leaves
+the headset poor.
+
+**Ten-second check**: say a word that ends in *s* ("entiendes", "sabes") and read the
+transcription. If the *s* is missing, the problem is the capture, not the recognition.
+With a separate microphone "entiendes" arrived complete.
+
+**Fix**: make the computer's built-in microphone (or a separate, non-Bluetooth one) the
+default input — Settings → System → Sound → Input — and keep the Bluetooth headset for
+listening only. The plugin always records from the default microphone, so there is
+nothing to change inside it.
+
+**If phrases still stop halfway**: in the ⚙ panel, lower `umbralVoz` (more sensitive)
+or raise `silencioMs` (wait longer before closing the phrase).
+
+The headset can still be used to hear the answer: the output is chosen in the ⚙ panel.
 
 ## Credits
 
