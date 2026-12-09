@@ -46,7 +46,7 @@ against a real session of 697 messages. Submitting still works from the client w
   stops waiting for the reply.
 - **Output device selector** (`setSinkId`), so audio goes to your headphones and not
   to the default speakers.
-- **Speaks like a person**: markdown, tables, code, Windows paths and URLs are never
+- **Speaks like a person**: times (`15:45` → "las quince cuarenta y cinco"), dates (`9/12/2026` → "el nueve de diciembre de dos mil veintiséis"), phone numbers in groups, and `2 * 3` as "2 por 3"; markdown, tables, code, Windows paths and URLs are never
   read out loud, and a small dictionary turns technical names into plain words.
   With a non-Spanish voice the dictionary is skipped and only paths, file names and
   functions are cleaned.
