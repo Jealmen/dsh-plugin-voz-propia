@@ -335,10 +335,11 @@ window.__ModuleLoader__.load({
         var a = DICCIONARIO[i][1]
         // escapamos para usarlo como texto dentro de una expresión regular
         var seguro = de.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        // Si es una palabra suelta, exigimos límites: si no, "ghost" acabaría como
-        // "g" + "el servidor" + "st". Las entradas con puntos o paréntesis van tal cual.
-        var soloPalabra = /^[A-Za-z0-9]+$/.test(de)
-        var patron = soloPalabra ? '\\b' + seguro + '\\b' : seguro
+        // Límites en TODAS las entradas, también en las que llevan punto: si no,
+        // "myconfig.json" acaba como "myel archivo de ajustes" y "src.2" como
+        // "sla versión candidata dos". No vale una letra ni un punto pegados delante;
+        // detrás se admite el punto final de la frase ("config.json." en los casos 54 y 60).
+        var patron = '(?<![\\w.])' + seguro + '(?!\\.?\\w)'
         t = t.replace(new RegExp(patron, 'gi'), a)
       }
       // archivos sueltos que no estén en el diccionario: "voz.json" -> "el archivo voz"
@@ -351,7 +352,12 @@ window.__ModuleLoader__.load({
         return 'la función ' + nombre
       })
       // paréntesis cortos: "(host)" -> ", el servidor,"
-      t = t.replace(/\(([^()]{1,40})\)/g, ', $1,')
+      t = t.replace(/\(([^()]{1,40})\)/g, function (todo, dentro) {
+        // Si dentro solo hay cifras puede ser un teléfono ("+1 (555) 123-4567"):
+        // se deja entero para que la regla de teléfonos lo deletree por grupos.
+        if (/^\s*\+?[\d\s.-]+$/.test(dentro)) return todo
+        return ', ' + dentro + ','
+      })
       // ...pero si el inciso repite algo ya dicho, se quita (evita "el servidor, el servidor")
       t = t.replace(/,\s*([^,.]{2,40}),/g, function (todo, dentro) {
         var limpio = String(dentro || '').trim()
@@ -365,6 +371,11 @@ window.__ModuleLoader__.load({
       t = t.replace(/\b(la función|el archivo|el documento|el servidor|la interfaz)\s+\1\b/gi, '$1')
       t = t.replace(/\b([\wáéíóúñ]{4,})\s+\1\b/gi, '$1')
       t = t.replace(/\b(del plugin|del servidor|de la pantalla)\s+\1\b/gi, '$1')
+      // Contracciones: el diccionario mete un artículo detrás de "del"/"al"
+      // ("del backend" -> "del el motor"). Se arregla después de traducir.
+      t = t.replace(/\b(del|al)\s+el\s+/gi, function (todo, articulo) { return articulo + ' ' })
+      t = t.replace(/\bde\s+el\b/gi, 'del')
+      t = t.replace(/\ba\s+el\b/gi, 'al')
       t = t.replace(/\s+,/g, ',')
       t = t.replace(/,\s*,/g, ',')
       return t
@@ -373,26 +384,188 @@ window.__ModuleLoader__.load({
     /** Quita el marcado antes de sintetizar: la voz no debe leer asteriscos, tablas ni rutas. */
     function limpiarParaVoz(texto) {
       var t = String(texto || '')
-      // Rutas de Windows primero: "C:\Users\JM\rea\TAREAS.md" -> "TAREAS.md en rea"
-      t = t.replace(/[A-Za-z]:\\(?:[^\s\\:*?"<>|]+\\)*([^\s\\:*?"<>|]+)/g, function (todo) {
-        var partes = String(todo).split('\\').filter(function (p) { return p })
+
+      // --- números -> palabras (solo horas, fechas y teléfonos) ---------------
+      var UNIDADES = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve',
+        'diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho',
+        'diecinueve', 'veinte', 'veintiuno', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco',
+        'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve']
+      var DECENAS = ['', '', '', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa']
+      var CENTENAS = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos',
+        'seiscientos', 'setecientos', 'ochocientos', 'novecientos']
+      var DIGITOS = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve']
+      var MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+        'septiembre', 'octubre', 'noviembre', 'diciembre']
+
+      /** Cifra en palabras, de 0 a 9999. */
+      function enPalabras(n) {
+        n = Math.floor(n)
+        if (n < 30) return UNIDADES[n]
+        if (n < 100) {
+          var decena = Math.floor(n / 10)
+          var unidad = n % 10
+          return DECENAS[decena] + (unidad ? ' y ' + UNIDADES[unidad] : '')
+        }
+        if (n === 100) return 'cien'
+        if (n < 1000) {
+          var centena = Math.floor(n / 100)
+          var resto = n % 100
+          return CENTENAS[centena] + (resto ? ' ' + enPalabras(resto) : '')
+        }
+        var miles = Math.floor(n / 1000)
+        var queda = n % 1000
+        var textoMiles = miles === 1 ? 'mil' : enPalabras(miles) + ' mil'
+        return queda ? textoMiles + ' ' + enPalabras(queda) : textoMiles
+      }
+
+      /** "9/12/2026" -> "el nueve de diciembre de dos mil veintiséis"; "" si no es fecha. */
+      function fechaEnPalabras(dia, mes, anio) {
+        var d = Number(dia)
+        var m = Number(mes)
+        var a = Number(anio)
+        // Dos cifras: 86 -> 1986, 26 -> 2026, 09 -> 2009 (solo dentro de una fecha).
+        if (String(anio).length === 2) a = (a < 30 ? 2000 : 1900) + a
+        if (m > 12 && d <= 12) { var cambio = d; d = m; m = cambio }
+        if (!(d >= 1 && d <= 31 && m >= 1 && m <= 12 && a >= 1 && a <= 9999)) return ''
+        return 'el ' + enPalabras(d) + ' de ' + MESES[m - 1] + ' de ' + enPalabras(a)
+      }
+
+      /** "15:45" -> "las quince cuarenta y cinco"; "" si la hora no es válida. */
+      function horaEnPalabras(h, m, ap) {
+        if (m > 59) return ''
+        var hh = h
+        var sufijo = ''
+        if (ap) {
+          if (!(h >= 1 && h <= 12)) return ''
+          if (ap === 'a') {
+            sufijo = h === 12 ? 'de la noche' : 'de la mañana'
+          } else if (h === 12) {
+            sufijo = m === 0 ? 'del mediodía' : 'de la tarde'
+          } else {
+            sufijo = h <= 7 ? 'de la tarde' : 'de la noche'
+          }
+        } else if (h === 24) {
+          if (m !== 0) return ''
+          hh = 12
+          sufijo = 'de la noche'
+        } else if (h === 0) {
+          hh = 12
+          sufijo = 'de la noche'
+        } else if (h < 0 || h > 23) {
+          return ''
+        } else if (h === 12 && m === 0) {
+          sufijo = 'del mediodía'
+        }
+        var texto = hh === 1 ? 'la una' : 'las ' + enPalabras(hh)
+        if (m === 0) return texto + (sufijo ? ' ' + sufijo : ' en punto')
+        if (m === 30) texto += ' y media'
+        else if (m === 15) texto += ' y cuarto'
+        else if (m < 10) texto += ' y ' + enPalabras(m)
+        else texto += ' ' + enPalabras(m)
+        return texto + (sufijo ? ' ' + sufijo : '')
+      }
+
+      /** Un trozo de duración con su unidad: "una hora", "veintiún minutos". */
+      function trozoDuracion(n, singular, plural, femenino) {
+        if (n === 1) return (femenino ? 'una ' : 'un ') + singular
+        var palabras = enPalabras(n).replace(/veintiuno$/, 'veintiún').replace(/uno$/, 'un')
+        return palabras + ' ' + plural
+      }
+
+      /** "00:01:30" -> "un minuto y medio"; "" si la duración no es válida. */
+      function duracionEnPalabras(h, m, s) {
+        if (m > 59 || s > 59) return ''
+        if (h === 0 && m === 1 && s === 30) return 'un minuto y medio'
+        if (h === 0 && m === 0 && s === 30) return 'medio minuto'
+        var partes = []
+        if (h) partes.push(trozoDuracion(h, 'hora', 'horas', true))
+        if (m) partes.push(trozoDuracion(m, 'minuto', 'minutos', false))
+        if (s) partes.push(trozoDuracion(s, 'segundo', 'segundos', false))
+        if (!partes.length) return 'cero segundos'
+        if (partes.length === 1) return partes[0]
+        if (partes.length === 2) return partes[0] + ' y ' + partes[1]
+        return partes[0] + ', ' + partes[1] + ' y ' + partes[2]
+      }
+
+      // Rutas de Windows primero: "C:\Users\JM\rea\TAREAS.md" -> "TAREAS en rea".
+      // Los directorios intermedios admiten espacios ("Program Files"), que antes
+      // partían la ruta y dejaban "Program en C: Files app…".
+      t = t.replace(/\b[A-Za-z]:\\(?:[^\\:*?"<>|\r\n]+\\)*[^\\\s:*?"<>|]+/g, function (todo) {
+        var ruta = String(todo).replace(/[.,;]+$/, '')
+        var partes = ruta.split('\\').filter(function (p) { return p })
         var archivo = partes[partes.length - 1] || ''
         var padre = partes.length > 1 ? partes[partes.length - 2] : ''
         if (!archivo) return ' '
         return ' ' + archivo.replace(/\.[A-Za-z0-9]{1,5}$/, '') + (padre ? ' en ' + padre : '') + ' '
       })
+      // Código, imágenes, enlaces y URLs ANTES de humanizar: si no, el diccionario
+      // traduce dentro de una URL y deja residuos ("un enlace documento guia").
       t = t.replace(/```[\s\S]*?```/g, ' ') // bloques de código
       t = t.replace(/`([^`]*)`/g, '$1') // código en línea
       t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ') // imágenes
       t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // enlaces: queda el texto
-      // El diccionario es español: en ingles solo se limpian rutas, archivos y funciones.
+      t = t.replace(/https?:\/\/\S+/g, ' un enlace ') // direcciones sueltas
+      // El diccionario es español: en inglés solo se limpian rutas, archivos y funciones.
       var enEspanol = /^es/i.test(String(ajustes.voz || ''))
       t = humanizar(t, enEspanol) // nombres técnicos -> lenguaje llano
-      // Direcciones sueltas: mejor "un enlace" que deletrear la URL
-      t = t.replace(/https?:\/\/\S+/g, ' un enlace ')
+
+      // Las reglas de horas, fechas, teléfonos y multiplicación producen palabras
+      // en español: con una voz inglesa se dejan las cifras como están.
+      if (enEspanol) {
+        // Fechas: día/mes al estilo español, año de dos cifras -> 20xx. El punto no
+        // se usa como separador (chocaría con 1.500 y con v1.2.3).
+        t = t.replace(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/g, function (todo, dia, mes, anio) {
+          return fechaEnPalabras(dia, mes, anio) || todo
+        })
+        t = t.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, function (todo, anio, mes, dia) {
+          return fechaEnPalabras(dia, mes, anio) || todo
+        })
+        t = t.replace(/\b(\d{1,2})-(\d{1,2})-(\d{4})\b/g, function (todo, dia, mes, anio) {
+          return fechaEnPalabras(dia, mes, anio) || todo
+        })
+        // Duraciones HH:MM:SS antes que HH:MM (si no, "00:01:30" se queda en "00:01").
+        t = t.replace(/\b(\d{1,2}):(\d{2}):(\d{2})(?!\d)/g, function (todo, h, m, s) {
+          return duracionEnPalabras(Number(h), Number(m), Number(s)) || todo
+        })
+        // Horas HH:MM; am/pm se pasan a 12 h con su momento del día.
+        t = t.replace(/\b(\d{1,2}):(\d{2})(?:\s*([ap])\.?\s*m\.?(?![\w]))?(?!\d)/gi, function (todo, h, m, ap, offset, cadena) {
+          var texto = horaEnPalabras(Number(h), Number(m), ap ? ap.toLowerCase() : '') || todo
+          // El "pm." consumía el punto final: se devuelve para no juntar dos frases
+          // ("…de la tarde Luego cenamos"). Ante una coma o punto y coma, no se duplica.
+          if (texto !== todo && /\.$/.test(todo) && !/[.,;:!?]/.test(String(cadena).charAt(offset + todo.length))) texto += '.'
+          return texto
+        })
+        // El texto ya solía traer "el"/"las": no se repiten ("a las las nueve" -> "a las nueve").
+        t = t.replace(/\b(el)\s+el\b/gi, '$1')
+        t = t.replace(/\b(las|la)\s+(las|la)\b/gi, '$2')
+        // Y el momento del día tampoco: "12:00 del mediodía" no debe acabar en "del mediodía del mediodía".
+        t = t.replace(/\b(de la (?:mañana|tarde|noche|madrugada)|del mediodía)\s+\1\b/gi, '$1')
+        t = t.replace(/\bde la noche\s+de la madrugada\b/gi, 'de la madrugada')
+        t = t.replace(/\b(del|al)\s+el\s+/gi, function (todo, articulo) { return articulo + ' ' })
+        t = t.replace(/\bde\s+el\b/gi, 'del')
+        t = t.replace(/\ba\s+el\b/gi, 'al')
+
+        // Teléfono: se deletrea por grupos ("más cinco ocho, cuatro uno dos, ...").
+        // Va tras humanizar para que las reglas de palabras repetidas no lo toquen.
+        t = t.replace(/\+\d[\d \t().\-]{5,}\d/g, function (todo) {
+          var grupos = String(todo).replace(/^\+/, '').split(/[\s.\-()]+/).filter(function (g) { return g })
+          if (!grupos.length) return todo
+          var deletreo = grupos.map(function (grupo) {
+            return String(grupo).split('').map(function (d) { return DIGITOS[d] || d }).join(' ')
+          })
+          return 'más ' + deletreo.join(', ')
+        })
+        // Multiplicación: "2 * 3" -> "2 por 3" (si no, la cursiva se come el asterisco).
+        // El lookahead permite cadenas: "2 * 3 * 4" -> "2 por 3 por 4".
+        t = t.replace(/(\d)\s*\*\s*(?=\d)/g, '$1 por ')
+      }
+
       t = t.replace(/^\s{0,3}#{1,6}\s*/gm, '') // títulos
       t = t.replace(/(\*\*|__)(.*?)\1/g, '$2') // negrita
-      t = t.replace(/(\*|_)(.*?)\1/g, '$2') // cursiva
+      t = t.replace(/\*([^*\n]+)\*/g, '$1') // cursiva con asteriscos
+      // Cursiva con guion bajo solo FUERA de palabra: "no_quiero_eso" no es cursiva.
+      t = t.replace(/(?<![\w])_([^_\n]+)_(?![\w])/g, '$1')
+      t = t.replace(/_+/g, ' ') // guiones bajos internos: separador, no marca
       t = t.replace(/^\s*[-*+]\s+/gm, '') // viñetas
       t = t.replace(/^\s*\d+[.)]\s+/gm, '') // listas numeradas
       t = t.replace(/^\s*\|.*\|\s*$/gm, ' ') // filas de tabla
