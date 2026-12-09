@@ -305,13 +305,17 @@ window.__ModuleLoader__.load({
     ]
 
     /** Palabras que no se deben leer tal cual: nombres de archivo y de función. */
-    function humanizar(t) {
-      for (var i = 0; i < DICCIONARIO.length; i++) {
+    function humanizar(t, usarDiccionario) {
+      for (var i = 0; usarDiccionario !== false && i < DICCIONARIO.length; i++) {
         var de = DICCIONARIO[i][0]
         var a = DICCIONARIO[i][1]
         // escapamos para usarlo como texto dentro de una expresión regular
         var seguro = de.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        t = t.replace(new RegExp(seguro, 'gi'), a)
+        // Si es una palabra suelta, exigimos límites: si no, "ghost" acabaría como
+        // "g" + "el servidor" + "st". Las entradas con puntos o paréntesis van tal cual.
+        var soloPalabra = /^[A-Za-z0-9]+$/.test(de)
+        var patron = soloPalabra ? '\\b' + seguro + '\\b' : seguro
+        t = t.replace(new RegExp(patron, 'gi'), a)
       }
       // archivos sueltos que no estén en el diccionario: "voz.json" -> "el archivo voz"
       t = t.replace(/\b([\w-]{2,})\.(js|mjs|ts|tsx|json|yml|yaml|ps1|py|html|css|md|txt)\b/gi, function (todo, nombre, ext) {
@@ -333,7 +337,7 @@ window.__ModuleLoader__.load({
         return todo
       })
       // Repeticiones que dejan los reemplazos: "la función la función", "el la ficha"
-      t = t.replace(/\b(el|la|los|las)\s+(el|la|los|las)\s+/gi, '$2 ')
+      t = t.replace(/\b(un|una|el|la|los|las)\s+(el|la|los|las)\s+/gi, '$2 ')
       t = t.replace(/\b(la función|el archivo|el documento|el servidor|la interfaz)\s+\1\b/gi, '$1')
       t = t.replace(/\b([\wáéíóúñ]{4,})\s+\1\b/gi, '$1')
       t = t.replace(/\b(del plugin|del servidor|de la pantalla)\s+\1\b/gi, '$1')
@@ -357,7 +361,9 @@ window.__ModuleLoader__.load({
       t = t.replace(/`([^`]*)`/g, '$1') // código en línea
       t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ') // imágenes
       t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // enlaces: queda el texto
-      t = humanizar(t) // nombres técnicos -> lenguaje llano
+      // El diccionario es español: en ingles solo se limpian rutas, archivos y funciones.
+      var enEspanol = /^es/i.test(String(ajustes.voz || ''))
+      t = humanizar(t, enEspanol) // nombres técnicos -> lenguaje llano
       // Direcciones sueltas: mejor "un enlace" que deletrear la URL
       t = t.replace(/https?:\/\/\S+/g, ' un enlace ')
       t = t.replace(/^\s{0,3}#{1,6}\s*/gm, '') // títulos
@@ -432,13 +438,12 @@ window.__ModuleLoader__.load({
     }
 
     /** Espera a que la respuesta se estabilice (dos sondeos seguidos iguales). */
-    function esperarRespuesta(base, senal) {
+    function esperarRespuesta(base) {
       var inicio = Date.now()
       var anterior = base.texto
       var estable = 0
       return new Promise(function (resolver, rechazar) {
         function latido() {
-          if (senal && senal.abortado) return rechazar(new Error('interrumpido'))
           pedirUltima().then(function (j) {
             var texto = String(j.texto || '')
             if (texto && texto !== base.texto && texto === anterior) {
@@ -573,34 +578,6 @@ window.__ModuleLoader__.load({
       var [salidaActual, setSalidaActual] = React.useState(nombreSalida())
       var [pos, setPos] = React.useState(function () { return leerPos() || posPorDefecto() })
       var arrastre = React.useRef(null)
-
-      function alBajar(ev) {
-        var etiqueta = (ev.target && ev.target.tagName) || ''
-        if (etiqueta === 'BUTTON' || etiqueta === 'INPUT' || etiqueta === 'SELECT' || etiqueta === 'OPTION' || etiqueta === 'A') return
-        var actual = pos
-        arrastre.current = { dx: ev.clientX - actual.left, dy: ev.clientY - actual.top, movido: false }
-        window.addEventListener('pointermove', alMover)
-        window.addEventListener('pointerup', alSoltar)
-      }
-
-      function alMover(ev) {
-        var a = arrastre.current
-        if (!a) return
-        var ancho = (window.innerWidth || 1200) - 100
-        var alto = (window.innerHeight || 800) - 48
-        var x = Math.max(4, Math.min(ancho, ev.clientX - a.dx))
-        var y = Math.max(4, Math.min(alto, ev.clientY - a.dy))
-        a.movido = true
-        setPos({ left: x, top: y })
-      }
-
-      function alSoltar() {
-        var a = arrastre.current
-        arrastre.current = null
-        window.removeEventListener('pointermove', alMover)
-        window.removeEventListener('pointerup', alSoltar)
-        if (a && a.movido) setPos(function (p) { guardarPos(p); return p })
-      }
       var [promedio, setPromedio] = React.useState(0)
       var [valores, setValores] = React.useState({
         umbralVoz: ajustes.umbralVoz,
@@ -621,6 +598,32 @@ window.__ModuleLoader__.load({
 
       function ponerDetalle(t) { try { setDetalle(String(t || '').slice(0, 90)) } catch (e) {} }
       function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms) }) }
+
+      // --- arrastrar la pastilla ---------------------------------------------
+      function alBajar(ev) {
+        var etiqueta = (ev.target && ev.target.tagName) || ''
+        if (etiqueta === 'BUTTON' || etiqueta === 'INPUT' || etiqueta === 'SELECT' || etiqueta === 'OPTION' || etiqueta === 'A') return
+        arrastre.current = { dx: ev.clientX - pos.left, dy: ev.clientY - pos.top, ultimo: null }
+        window.addEventListener('pointermove', alMover)
+        window.addEventListener('pointerup', alSoltar)
+      }
+
+      function alMover(ev) {
+        var a = arrastre.current
+        if (!a) return
+        var x = Math.max(4, Math.min((window.innerWidth || 1200) - 100, ev.clientX - a.dx))
+        var y = Math.max(4, Math.min((window.innerHeight || 800) - 48, ev.clientY - a.dy))
+        a.ultimo = { left: x, top: y }
+        setPos(a.ultimo)
+      }
+
+      function alSoltar() {
+        var a = arrastre.current
+        arrastre.current = null
+        window.removeEventListener('pointermove', alMover)
+        window.removeEventListener('pointerup', alSoltar)
+        if (a && a.ultimo) guardarPos(a.ultimo)
+      }
 
       React.useEffect(function () {
         cargarAjustes().then(function (a) {
@@ -740,17 +743,10 @@ window.__ModuleLoader__.load({
             acciones.submit()
             ponerDetalle('«' + texto.slice(0, 60) + '»')
 
-            var senal = { abortado: false }
-            var monitorEspera = vigilarInterrupcion()
-            monitorEspera.promesa.then(function (detectado) {
-              if (detectado) { senal.abortado = true; ponerDetalle('te escucho') }
-            })
-            var respuesta
-            try {
-              respuesta = await esperarRespuesta(base, senal)
-            } finally {
-              try { monitorEspera.detener() } catch (e) {}
-            }
+            // Durante el «pensando» NO se escucha a propósito: así una tarea no se
+            // interrumpe a media respuesta (decisión de JM). Solo se puede cortar la
+            // voz mientras está sonando.
+            var respuesta = await esperarRespuesta(base)
             if (!activo.current) return
             if (sordoRef.current) continue
 
