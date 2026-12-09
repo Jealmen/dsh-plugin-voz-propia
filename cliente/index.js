@@ -158,7 +158,11 @@ window.__ModuleLoader__.load({
 
             var silencio = ahora - ultimaVoz
             var duracion = ahora - inicioVoz
-            if ((silencio > silencioMs && msVoz >= minVozMs) || duracion > 30000) {
+            // El silencio cierra la frase SIEMPRE: si hubo voz suficiente se envía, y si
+            // no, se descarta. Antes las dos condiciones iban juntas y una frase que
+            // empezaba con un ruido corto se quedaba grabando hasta el tope de 30 s.
+            var cerrada = silencio > silencioMs || duracion > MAX_FRASE_MS
+            if (cerrada) {
               limpiar()
               if (msVoz < minVozMs) return rechazar(new Error('demasiado corto'))
               var total = trozos.reduce(function (a, t) { return a + t.length }, 0)
@@ -763,7 +767,11 @@ window.__ModuleLoader__.load({
           } catch (e) {
             var m = String((e && e.message) || e)
             if (/mudo|sordo/i.test(m)) { setEstado('sordo'); await esperar(250); continue }
-            if (/no se oyó voz|demasiado corto|interrumpido/i.test(m)) { ponerDetalle('te escucho'); continue }
+            // Que se vea el motivo: antes volvía a «te escucho» y parecía colgado.
+            if (/no se oyó voz/i.test(m)) { ponerDetalle('no te oí: acerca el micrófono o baja el umbral'); await esperar(500); continue }
+            if (/demasiado corto/i.test(m)) { ponerDetalle('fue muy corto: repite la frase'); await esperar(400); continue }
+            if (/interrumpido/i.test(m)) { ponerDetalle('te escucho'); continue }
+            if (/sin inputActions/i.test(m)) { ponerDetalle('no puedo enviar: falta inputActions'); setEstado('error'); await esperar(2500); continue }
             if (!activo.current) return
             setEstado('error'); ponerDetalle(m.slice(0, 80))
             await esperar(2500)
