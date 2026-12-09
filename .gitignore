@@ -3,3 +3,7 @@ config.json
 *.log
 prueba-*.mjs
 *.tgz
+
+# Documentación interna y pruebas con rutas de esta máquina: fuera del repo público.
+LEEME.md
+pruebas/
