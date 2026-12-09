@@ -88,7 +88,7 @@ The panel (`⚙`) writes the sensitivity ones for you.
 | Key | Default | Meaning |
 |---|---|---|
 | `umbralVoz` | `0.03` | RMS above which you are considered to be talking (0.008–0.2) |
-| `minVozMs` | `700` | sustained voice needed before a phrase is accepted |
+| `minVozMs` | `200` | sustained voice before a phrase is accepted; deliberately low, because the transcription — not the duration — decides what is real |
 | `silencioMs` | `1000` | silence that closes the phrase |
 | `umbralInterrupcion` | `0.06` | RMS to interrupt a playing answer (always ≥ `umbralVoz × 1.1`) |
 | `interrupcionMs` | `450` | how long that has to last |

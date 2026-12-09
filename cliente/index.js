@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({
     }
 
     var sidGlobal = null
+    var ultimoRefresco = 0 // ultima vez que se releyeron los ajustes del servidor
 
     function cargarAjustes() {
       return fetch(RUTA_CONFIG, { headers: { accept: 'application/json' } })
@@ -705,6 +706,12 @@ window.__ModuleLoader__.load({
 
       async function bucle() {
         while (activo.current) {
+          // Releer los ajustes del servidor cada pocos segundos: así se puede afinar la
+          // sensibilidad sin recargar la página (antes se quedaba con los del arranque).
+          if (Date.now() - ultimoRefresco > 4000) {
+            ultimoRefresco = Date.now()
+            try { await cargarAjustes() } catch (e) {}
+          }
           if (sordoRef.current) {
             // Micrófono apagado, pero la voz sigue: si aparece una respuesta nueva
             // (porque JM escribió o dictó), se lee igual.
