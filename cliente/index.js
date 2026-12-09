@@ -41,6 +41,9 @@ window.__ModuleLoader__.load({
     }
 
     var sidGlobal = null
+
+    // Tope de seguridad de una frase (una grabación sin pausa no puede crecer sin fin).
+    var MAX_FRASE_MS = 30000
     var ultimoRefresco = 0 // ultima vez que se releyeron los ajustes del servidor
 
     function cargarAjustes() {
@@ -87,7 +90,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Graba una frase: empieza al oír voz clara y termina tras el silencio. */
-    function grabarFrase(alCambiarEstado, esMudo) {
+    function grabarFrase(alCambiarEstado, motivoAborto) {
       return new Promise(function (resolver, rechazar) {
         var stream = null
         var ctxAudio = null
@@ -116,6 +119,7 @@ window.__ModuleLoader__.load({
         navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
         }).then(function (s) {
+          if (cerrado) { s.getTracks().forEach(function (t) { t.stop() }); return }
           stream = s
           var Ctor = window.AudioContext || window.webkitAudioContext
           ctxAudio = new Ctor()
@@ -125,7 +129,18 @@ window.__ModuleLoader__.load({
           var msPorTramo = (4096 / tasa) * 1000
 
           nodo.onaudioprocess = function (ev) {
-            if (esMudo && esMudo()) { limpiar(); return rechazar(new Error('mudo')) }
+            try {
+              procesarTramo(ev)
+            } catch (e) {
+              // Nunca dejar la promesa colgada con el micrófono abierto.
+              limpiar()
+              rechazar(e)
+            }
+          }
+
+          function procesarTramo(ev) {
+            var motivo = motivoAborto ? motivoAborto() : null
+            if (motivo) { limpiar(); return rechazar(new Error(motivo)) }
             var datos = ev.inputBuffer.getChannelData(0)
             var suma = 0
             for (var i = 0; i < datos.length; i++) suma += datos[i] * datos[i]
@@ -161,9 +176,12 @@ window.__ModuleLoader__.load({
             var duracion = ahora - inicioVoz
             // El silencio cierra la frase SIEMPRE: si hubo voz suficiente se envía, y si
             // no, se descarta. Antes las dos condiciones iban juntas y una frase que
-            // empezaba con un ruido corto se quedaba grabando hasta el tope de 30 s.
-            var cerrada = silencio > silencioMs || duracion > MAX_FRASE_MS
-            if (cerrada) {
+            // empezaba con un ruido corto se quedaba grabando hasta el tope.
+            if (duracion > MAX_FRASE_MS) {
+              limpiar()
+              return rechazar(new Error('frase demasiado larga'))
+            }
+            if (silencio > silencioMs) {
               limpiar()
               if (msVoz < minVozMs) return rechazar(new Error('demasiado corto'))
               var total = trozos.reduce(function (a, t) { return a + t.length }, 0)
@@ -206,6 +224,7 @@ window.__ModuleLoader__.load({
         navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
         }).then(function (s) {
+          if (cerrado) { s.getTracks().forEach(function (t) { t.stop() }); return }
           stream = s
           var Ctor = window.AudioContext || window.webkitAudioContext
           ctxAudio = new Ctor()
@@ -442,22 +461,32 @@ window.__ModuleLoader__.load({
       }).catch(function () { return false })
     }
 
-    /** Espera a que la respuesta se estabilice (dos sondeos seguidos iguales). */
-    function esperarRespuesta(base) {
+    /**
+     * Espera la respuesta NUEVA del agente.
+     *
+     * Se compara el `indice` del mensaje (lo devuelve el host), no el texto: así una
+     * respuesta idéntica a la anterior no se queda esperando, y un fallo puntual de
+     * /voz/ultima no hace que se relea la respuesta vieja. Se exige que el texto se
+     * repita varias veces seguidas para no empezar a hablar a media frase.
+     */
+    function esperarRespuesta(base, motivoAborto) {
       var inicio = Date.now()
-      var anterior = base.texto
+      var ultimoIndice = -1
+      var ultimoTexto = ''
       var estable = 0
+      var baseIndice = base && typeof base.indice === 'number' ? base.indice : -1
       return new Promise(function (resolver, rechazar) {
         function latido() {
+          var motivo = motivoAborto ? motivoAborto() : null
+          if (motivo) return rechazar(new Error(motivo))
           pedirUltima().then(function (j) {
+            var indice = typeof j.indice === 'number' ? j.indice : -1
             var texto = String(j.texto || '')
-            if (texto && texto !== base.texto && texto === anterior) {
-              estable += 1
-              if (estable >= 2) return resolver(texto)
-            } else {
-              estable = 0
+            if (texto && indice > baseIndice) {
+              if (indice === ultimoIndice && texto === ultimoTexto) estable += 1
+              else { estable = 0; ultimoIndice = indice; ultimoTexto = texto }
+              if (estable >= 3) return resolver(texto) // ~1,5 s con el mismo texto
             }
-            anterior = texto
             if (Date.now() - inicio > 180000) return rechazar(new Error('sin respuesta'))
             setTimeout(latido, 500)
           }).catch(function () {
@@ -465,7 +494,7 @@ window.__ModuleLoader__.load({
             setTimeout(latido, 800)
           })
         }
-        setTimeout(latido, 600)
+        setTimeout(latido, 700)
       })
     }
 
@@ -493,25 +522,33 @@ window.__ModuleLoader__.load({
       return { left: 14, top: Math.max(60, alto - 150) }
     }
 
-    /** Reproduce el audio y, a la vez, escucha si le hablas para cortarlo. */
-    function reproducir(blob, esMudo) {
+    /**
+     * Reproduce el audio y, a la vez, escucha si le hablas para cortarlo.
+     * `alCancelar` (opcional) recibe una función para cancelar desde fuera (botón ✕).
+     */
+    function reproducir(blob, motivoAborto, registrarCancelacion) {
       return new Promise(function (resolver) {
         var url = URL.createObjectURL(blob)
         var el = new Audio(url)
         var terminado = false
         var monitor = vigilarInterrupcion()
-        var vigiaMudo = setInterval(function () {
-          if (esMudo && esMudo()) acabar(true)
+        var vigia = setInterval(function () {
+          if (motivoAborto && motivoAborto()) acabar(true)
         }, 200)
 
         function acabar(interrumpido) {
           if (terminado) return
           terminado = true
-          clearInterval(vigiaMudo)
+          clearInterval(vigia)
           try { monitor.detener() } catch (e) {}
           if (interrumpido) { try { el.pause() } catch (e) {} }
           try { URL.revokeObjectURL(url) } catch (e) {}
+          if (registrarCancelacion) registrarCancelacion(null)
           resolver({ interrumpido: !!interrumpido })
+        }
+
+        if (registrarCancelacion) {
+          registrarCancelacion(function () { acabar(true) })
         }
 
         el.onended = function () { acabar(false) }
@@ -600,7 +637,18 @@ window.__ModuleLoader__.load({
       var sumas = React.useRef({ total: 0, n: 0 })
       var yaCargado = React.useRef(false)
       var temporizadorGuardado = React.useRef(null)
+      var generacion = React.useRef(0)   // invalida bucles viejos al parar o reiniciar
+      var cancelarActual = React.useRef(null) // cancela la reproduccion en curso
 
+      // Al desmontar (cambio de sesión, recarga) no puede quedar nada vivo.
+      React.useEffect(function () {
+        return function () {
+          activo.current = false
+          generacion.current += 1
+          if (cancelarActual.current) { try { cancelarActual.current() } catch (e) {} cancelarActual.current = null }
+          if (pararMedidor.current) { try { pararMedidor.current() } catch (e) {} pararMedidor.current = null }
+        }
+      }, [])
       function ponerDetalle(t) { try { setDetalle(String(t || '').slice(0, 90)) } catch (e) {} }
       function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms) }) }
 
@@ -683,8 +731,21 @@ window.__ModuleLoader__.load({
         guardarAjustes(valores).then(function () { ponerDetalle('ajustes guardados') })
       }
 
+      /** Motivo por el que hay que abandonar lo que se esté haciendo (o null). */
+      function motivoAborto(miGen) {
+        if (miGen !== generacion.current) return 'cancelado'
+        if (sordoRef.current) return 'sordo'
+        return null
+      }
+
+      /** Apaga de verdad: corta el audio, cierra el micrófono y mata el bucle. */
       function parar() {
         activo.current = false
+        generacion.current += 1 // cualquier bucle en curso queda invalidado
+        if (cancelarActual.current) {
+          try { cancelarActual.current() } catch (e) {}
+          cancelarActual.current = null
+        }
         setEstado('apagado')
         ponerDetalle('')
       }
@@ -704,8 +765,8 @@ window.__ModuleLoader__.load({
         ponerDetalle(nuevo ? 'voz activada' : 'voz apagada (solo escribo)')
       }
 
-      async function bucle() {
-        while (activo.current) {
+      async function bucle(miGen) {
+        while (activo.current && miGen === generacion.current) {
           // Releer los ajustes del servidor cada pocos segundos: así se puede afinar la
           // sensibilidad sin recargar la página (antes se quedaba con los del arranque).
           if (Date.now() - ultimoRefresco > 4000) {
@@ -726,7 +787,7 @@ window.__ModuleLoader__.load({
                 if (vozRef.current) {
                   setEstado('hablando'); ponerDetalle('leyendo la respuesta')
                   var audioSordo = await pedirVoz(textoUlt)
-                  await reproducir(audioSordo, function () { return !vozRef.current })
+                  await reproducir(audioSordo, function () { return !vozRef.current ? 'voz apagada' : null }, function (fn) { cancelarActual.current = fn })
                 }
               }
             } catch (e) {}
@@ -739,7 +800,7 @@ window.__ModuleLoader__.load({
             var frase = await grabarFrase(function (e) {
               setEstado(e === 'grabando' ? 'grabando' : 'escuchando')
               ponerDetalle(e === 'grabando' ? 'te oigo…' : 'te escucho')
-            }, function () { return sordoRef.current })
+            }, function () { return motivoAborto(miGen) })
             if (!activo.current) return
             if (sordoRef.current) continue
 
@@ -757,7 +818,7 @@ window.__ModuleLoader__.load({
             // Durante el «pensando» NO se escucha a propósito: así una tarea no se
             // interrumpe a media respuesta (decisión de JM). Solo se puede cortar la
             // voz mientras está sonando.
-            var respuesta = await esperarRespuesta(base)
+            var respuesta = await esperarRespuesta(base, function () { return motivoAborto(miGen) })
             if (!activo.current) return
             if (sordoRef.current) continue
 
@@ -770,13 +831,17 @@ window.__ModuleLoader__.load({
 
             setEstado('hablando'); ponerDetalle('respondiendo (háblame para cortar)')
             var audio = await pedirVoz(respuesta)
-            await reproducir(audio, function () { return sordoRef.current || !vozRef.current })
+            await reproducir(audio, function () { return motivoAborto(miGen) || (!vozRef.current ? 'voz apagada' : null) }, function (fn) { cancelarActual.current = fn })
           } catch (e) {
             var m = String((e && e.message) || e)
+            // Cancelado por el usuario (✕ o reinicio del bucle): se sale en silencio.
+            if (/cancelado/i.test(m)) return
             if (/mudo|sordo/i.test(m)) { setEstado('sordo'); await esperar(250); continue }
+            if (/voz apagada/i.test(m)) { await esperar(300); continue }
             // Que se vea el motivo: antes volvía a «te escucho» y parecía colgado.
             if (/no se oyó voz/i.test(m)) { ponerDetalle('no te oí: acerca el micrófono o baja el umbral'); await esperar(500); continue }
             if (/demasiado corto/i.test(m)) { ponerDetalle('fue muy corto: repite la frase'); await esperar(400); continue }
+            if (/frase demasiado larga/i.test(m)) { ponerDetalle('fue demasiado larga: habla en trozos'); await esperar(400); continue }
             if (/interrumpido/i.test(m)) { ponerDetalle('te escucho'); continue }
             if (/sin inputActions/i.test(m)) { ponerDetalle('no puedo enviar: falta inputActions'); setEstado('error'); await esperar(2500); continue }
             if (!activo.current) return
@@ -788,8 +853,11 @@ window.__ModuleLoader__.load({
 
       function alternar() {
         if (activo.current) return parar()
+        // Cada arranque estrena generación: si hubiera un bucle viejo vivo, muere aquí.
+        generacion.current += 1
+        var miGen = generacion.current
         activo.current = true
-        bucle()
+        bucle(miGen)
       }
 
       var etiqueta = estado === 'apagado' ? 'Hablar' : estado === 'sordo' ? 'Sin micrófono' : estado === 'grabando' ? 'Escuchando…' : estado === 'pensando' ? 'Pensando…' : estado === 'hablando' ? 'Hablando…' : estado === 'error' ? 'Error' : 'Activo'
