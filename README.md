@@ -139,7 +139,9 @@ It is created on first save, and `GET /voz/config` returns its path as `ruta`.
 Reinstalling the plugin replaces that directory, so keep a copy of the values you
 have tuned.
 
-The ⚙ panel writes the sensitivity keys; the rest are file-only.
+The ⚙ panel writes the sensitivity keys; the rest are file-only. The loop re-reads
+`config.json` every ~4 s, so a value changed by hand (or with a slider) applies
+without reloading the page.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -199,8 +201,9 @@ ones.
 
 Registered on the harness web server. **They are not authenticated.** Each handler
 only accepts requests whose remote address is loopback (`127.0.0.1`, `::1`) and
-rejects any other origin; there is no token. So on a machine where the harness is
-reachable from the network, so are these routes: keep the bind address on loopback.
+answers `403` with `{"error":"solo desde esta maquina"}` to any other origin. There is
+no token. So on a machine where the harness is reachable from the network, so are
+these routes: keep the bind address on loopback.
 
 | Route | Method | Body | Returns |
 |---|---|---|---|
@@ -220,7 +223,8 @@ on `/voz/config` gets `405`. Request bodies over 32 MiB (ASR), 1 MiB (`decir`) o
 
 The client polls every 500 ms (800 ms after a failed poll), compares the message
 `indice` rather than the text — so an answer identical to the previous one is still
-detected — and gives up after 180 s without a new reply.
+detected — and accepts it after three polls in a row with the same index (about
+1.5 s). It gives up after 180 s without a new reply.
 
 ## Troubleshooting
 
@@ -245,9 +249,9 @@ with speakers instead of headphones this is the usual cause.
 **It wakes up when I mutter.** Raise `umbralVoz` with the meter in front of you, or
 press *Suggest* while speaking softly.
 
-**A phrase is thrown away.** Past 30 s the recording is discarded with "frase
-demasiado larga" instead of being sent in half; below `minVozMs` it is discarded as
-"demasiado corto".
+**A phrase is thrown away.** Past 30 s the recording is discarded with "fue demasiado
+larga: habla en trozos" instead of being sent in half; below `minVozMs` it is
+discarded as "fue muy corto: repite la frase".
 
 ## Credits
 

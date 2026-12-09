@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
     // Copia local de los ajustes; se refresca con /voz/config.
     var ajustes = {
       umbralVoz: 0.03,
-      minVozMs: 700,
+      minVozMs: 200,
       silencioMs: 1000,
       umbralInterrupcion: 0.06,
       interrupcionMs: 450,
@@ -775,19 +775,22 @@ window.__ModuleLoader__.load({
           }
           if (sordoRef.current) {
             // Micrófono apagado, pero la voz sigue: si aparece una respuesta nueva
-            // (porque JM escribió o dictó), se lee igual.
+            // (porque JM escribió o dictó), se lee igual. Se compara el ÍNDICE del
+            // mensaje, no el texto: si dos respuestas son idénticas, la segunda
+            // también debe leerse.
             setEstado('sordo')
             try {
               var ult = await pedirUltima()
               var textoUlt = String((ult && ult.texto) || '')
+              var indiceUlt = typeof ult.indice === 'number' ? ult.indice : -1
               if (baseSordoRef.current === null) {
-                baseSordoRef.current = textoUlt
-              } else if (textoUlt && textoUlt !== baseSordoRef.current) {
-                baseSordoRef.current = textoUlt
+                baseSordoRef.current = indiceUlt
+              } else if (indiceUlt > baseSordoRef.current && textoUlt) {
+                baseSordoRef.current = indiceUlt
                 if (vozRef.current) {
                   setEstado('hablando'); ponerDetalle('leyendo la respuesta')
                   var audioSordo = await pedirVoz(textoUlt)
-                  await reproducir(audioSordo, function () { return !vozRef.current ? 'voz apagada' : null }, function (fn) { cancelarActual.current = fn })
+                  await reproducir(audioSordo, function () { return motivoAborto(miGen) || (!vozRef.current ? 'voz apagada' : null) }, function (fn) { cancelarActual.current = fn })
                 }
               }
             } catch (e) {}
