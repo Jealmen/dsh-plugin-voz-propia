@@ -4,6 +4,10 @@ config.json
 prueba-*.mjs
 *.tgz
 
-# Documentación interna y pruebas con rutas de esta máquina: fuera del repo público.
+# Documentación interna: fuera del repo público.
 LEEME.md
-pruebas/
+
+# Pruebas internas que no se publican.
+pruebas/PLAN-MANUAL.md
+pruebas/como-trabajan-los-agentes.*
+pruebas/*.wav

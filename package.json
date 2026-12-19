@@ -1,9 +1,13 @@
 {
   "name": "dsh-plugin-voz-propia",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Hands-free voice mode for DeepSeek Harness (DSH) on 0.2.1-rc.2: mic -> DeepSeek ASR -> prompt, and the agent's reply read aloud with edge-tts. Reads the conversation from the HOST, so it works where client-side reply detection no longer can.",
   "type": "module",
   "main": "lib/index.js",
+  "scripts": {
+    "test": "node pruebas/leer.mjs && node pruebas/tiempos.mjs && node pruebas/final.mjs",
+    "pruebas:rutas": "node pruebas/rutas.mjs"
+  },
   "exports": {
     ".": "./lib/index.js",
     "./client": "./cliente/index.js",
@@ -14,6 +18,7 @@
     "cliente",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "keywords": [

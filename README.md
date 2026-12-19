@@ -26,7 +26,8 @@ service that still has it.
 ctx.get('sessions').get(sessionId).deriveMessages()   // Message[]
 ```
 
-Only the last `role === 'assistant'` message **with text** is used. Verified
+Only the last `role === 'assistant'` message **with text** is used, and the client
+speaks it only once the host marks it `final` (the turn has ended). Verified
 against a real session of 697 messages. Submitting still works from the client with
 `inputActions.setDraft()` + `submit()`.
 
@@ -40,7 +41,7 @@ against a real session of 697 messages. Submitting still works from the client w
   **Guardar** button.
 - **Two independent silences**: mute the **microphone** (it stops listening but keeps
   reading replies) and mute the **voice** (keeps working, answers in writing).
-- **Barge-in**: speak over a playing answer and it stops and listens again. It
+- **Barge-in**: with the microphone on, speak over a playing answer and it stops and listens again. It
   deliberately does **not** listen while the agent is thinking, so a long task is
   never cut in half.
 - **Cancellable**: **✕** cuts the sentence that is playing, closes the microphone and
@@ -48,8 +49,10 @@ against a real session of 697 messages. Submitting still works from the client w
 - **Output device selector** (`setSinkId`), so audio goes to your headphones and not
   to the default speakers.
 - **Speaks like a person**: times, dates, durations, phone numbers and
-  multiplications are turned into words; markdown, tables, code, Windows paths and
-  URLs are never read out loud ([details](#numbers-names-and-markdown)).
+  multiplications are turned into words; Markdown and HTML are stripped, tables are
+  read by cells, code blocks are announced instead of read, Windows paths become file
+  and folder, URLs become "un enlace", and symbols and technical words are spoken
+  (`31/31 PASS` → "31 de 31 aprobado") ([details](#numbers-names-and-markdown)).
 - **Non-invasive UI**: a small pill you can drag anywhere; the conversation and the
   reasoning stay visible the whole time.
 - **Spanish-first, not Spanish-only**: any edge-tts voice and any
@@ -58,8 +61,14 @@ against a real session of 697 messages. Submitting still works from the client w
 
 ## Numbers, names and markdown
 
-Before synthesis, the reply is cleaned. With a Spanish voice (`voz` starting with
-`es`, the default), figures are turned into words:
+The cleaning happens in two stages. The **client** (`limpiarParaVoz`) no longer strips
+Markdown: it protects code blocks (fences of ```` ``` ```` or `~~~`, also unclosed),
+inline code, images, links and URLs with placeholders, applies the dictionary and the
+number/date/phone rules only with a Spanish voice, and restores what it protected. The
+**host** runs `paraLeer` in `lib/index.js` inside `/voz/decir`, before synthesis and
+before the 4000-character cut: it removes Markdown and HTML, reads tables, announces
+code blocks and turns symbols and technical words into speech. With a Spanish voice
+(`voz` starting with `es`, the default), figures are turned into words:
 
 | In the reply | Read aloud |
 |---|---|
@@ -103,15 +112,63 @@ The rules behind it:
   `+1 (555) 123-4567` works too.
 - **Multiplication**: only the asterisk changes; the digits stay digits
   (`2 * 3` → "2 por 3", `2*3` and `2 * 3 * 4` included).
-- **Markdown, paths and names**: headings, bold, italics, bullets, numbered lists,
-  tables, code, images and links are removed, a URL becomes "un enlace", and a
-  Windows path becomes the file and its folder (`C:\proyecto\notas\TAREAS.md` →
-  "TAREAS en notas"). A small dictionary turns technical names into plain words; it
-  replaces whole words only, so `myconfig.json` is not broken and is read as "el
-  archivo myconfig".
-- **Any other voice**: the dictionary and *all* the number rules above are skipped, so
-  figures stay as figures and edge-tts reads them. Paths, file names, functions and
-  markdown are still cleaned — and `2 * 3` then loses the asterisk ("2 3").
+- **Markdown and HTML**: bold, italics, headings, quotes, bullets, numbered lists and
+  horizontal rules are removed. `[text](url)` becomes `text`, `![alt](img)` becomes
+  `alt`, and a bare URL (`http://`, `https://`, `www.`) or autolink (`<https://…>`,
+  `<mailto:…>`, `<a@b.com>`) is read "un enlace". Tables are read row by row: cells
+  separated by commas, with a full stop at the end unless the row already ends in
+  punctuation; the dash row is skipped and the pipes disappear. HTML tags from a
+  whitelist (including `script`, `style`, `html`, `head`, `body`, `meta`, `link`, `svg`
+  and `math`), with their attributes (also booleans such as `disabled`, `autofocus` and
+  `playsinline`), and `<!-- … -->` comments are removed; the content of `script`,
+  `style`, `svg` and `math` is not read when the block is closed (an unclosed opening
+  tag is just removed and the text after it is kept). One-letter tags (`a`, `b`, `i`,
+  `p`, `q`, `s`, `u`) are removed only when they have a matching closing tag: `List<b>`
+  and `List<a>` are kept (a lone `<b>` too), and `<u>hola</u>` or `<s>adiós</s>` are
+  cleaned. Basic entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&nbsp;`,
+  `&#39;`, `&apos;`) are decoded. Generics and expressions that are not tags (`<T>`,
+  `List<T>`, `si a <b y c> d`) are kept; a lone `>` becomes "mayor que" (or "greater
+  than" with an English voice).
+- **Tags glued to an identifier**: a whitelisted tag glued to a letter, digit or `_`
+  with no closing tag is kept (`texto<input autofocus> Hola` and `a<br>Hola` keep the
+  tag); that is the price of not eating `Promise<Input>` or `List<Data>`. By contrast, a
+  generic with a space before `<` (`Promise <Input>`) is cleaned as a tag, leaving
+  `Promise`.
+- **Code**: a code block (fences of ```` ``` ```` or `~~~`, also unclosed) is announced
+  as "bloque de código" (Spanish voice) or "code block" (any other voice) instead of
+  being read; inline code keeps its text (including `_`, `[ ]`, `*`, `#` and `<b>`),
+  except `|`, which becomes a pause, repeated whitespace, which is collapsed, and
+  **every** `/` and `\`, which also become a pause and not only in paths: `a/b` → "a b",
+  `https://ejemplo.com/a/b` → "https: ejemplo.com a b", `\d+` → "d+" and `9/12/2026` →
+  "9 12 2026". Example: `cliente/index.js` → "cliente index.js".
+- **Symbols and technical words (Spanish voice)**: `31/31` → "31 de 31",
+  `=` → "igual a", `+` → "más", `×` → "por", `%` → "por ciento", `→` → "a"; `—`, `–`
+  and `·` become a comma; `/` and `\` become a pause; a lone `>` becomes "mayor que".
+  `PASS` → "aprobado", `FAIL` → "falló", `OK` → "correcto", `INFO` → "información",
+  `SKIP` → "omitido", `WARN`/`WARNING` → "aviso", `ERROR` → "error", whole words only
+  (`todo` is not touched). Example: `31/31 PASS — U4 incluido` → "31 de 31 aprobado,
+  U4 incluido".
+- **What is kept**: dates (the host protects `dd/mm/yyyy`; a Spanish client has already
+  spoken them in words), times, `N s`, `U4`, quotes and accents. With a non-Spanish
+  voice the symbols use English words (`of`, `equals`, `plus`, `times`, `percent`,
+  `to`, `greater than`), technical words stay as `PASS`/`FAIL`, and the block label is
+  localized: "bloque de código" with a Spanish voice and "code block" with any other
+  voice. The comma from `—`, `–` and `·`, and the pauses from `/` and `\`, are the same
+  in any voice.
+- **Fallback and cut**: if cleaning leaves nothing (for example, a reply that was only
+  `<b></b>` or markup) but the original text was not empty, the fallback "Te lo dejo
+  escrito en el chat." is read (English: "I left it in the chat."). A body that is
+  empty or only whitespace gets 400 from `/voz/decir`. The 4000-character cut is applied
+  to the cleaned text.
+- **Paths and names**: a Windows path becomes the file and its folder
+  (`C:\proyecto\notas\TAREAS.md` → "TAREAS en notas"). A small dictionary turns
+  technical names into plain words, outside protected code spans and blocks; it replaces
+  whole words only, so `myconfig.json` is not broken and is read as "el archivo
+  myconfig".
+- **Any other voice**: the dictionary and all the Spanish number, date, time, phone and
+  multiplication rules are skipped, so figures stay figures. The host still applies the
+  English symbol words above, and `2 * 3` then loses the asterisk ("2 3"). Paths, file
+  names and functions are still cleaned.
 
 ## Requirements
 
@@ -239,9 +296,9 @@ you start it.
 |---|---|
 | label | starts / stops the loop. It reads `Hablar` when stopped, then `Activo`, `Escuchando…`, `Pensando…`, `Hablando…`, `Sin micrófono` or `Error` |
 | **⚙** | sensitivity, live meter, output device |
-| **🎤 / 🚫** | microphone off: it stops listening (and keeps reading replies). The barge-in monitor still listens while an answer plays, so you can still cut it |
+| **🎤 / 🚫** | microphone off: it stops listening (and keeps reading replies). While it reads with the microphone off it does not open the barge-in monitor, so an answer cannot be cut by voice in that state |
 | **🔊 / 🔇** | voice off: it keeps working, answers in writing |
-| **✕** | ends the loop: cuts the sentence being played, closes the microphone and stops waiting for the reply. Starting again runs one loop, not two |
+| **✕** | ends the loop: cuts the sentence being played, closes the microphone and stops waiting for the reply; it also drops a late reply already detected but not yet read. Starting again runs one loop, not two |
 | `Guardar` / `Cerrar` | inside the ⚙ panel: save now / close the panel |
 
 Next to the label there is a small detail line with what is happening ("te escucho",
@@ -256,9 +313,10 @@ pressing it toggles the loop). The position is remembered in `localStorage`
 `localStorage.removeItem('voz-pos')` in the browser console.
 
 With the microphone muted the pill turns grey and keeps polling every 1200 ms: it
-reads any reply that appears **after** you muted it, and does not re-read the older
-ones. It compares the message `indice`, so two identical answers in a row are both
-read.
+reads any final reply that appears **after** you muted it, and does not re-read the
+older ones. It compares the message `id` (falling back to `indice`), so two identical
+answers in a row are both read and a compaction that moves the index does not confuse
+it.
 
 ## HTTP routes
 
@@ -273,11 +331,14 @@ to loopback.
 | Route | Method | Body | Returns |
 |---|---|---|---|
 | `/voz/prueba` | GET | — | diagnostics: sessions, last messages |
-| `/voz/ultima` | GET | `?sessionId=` (optional; defaults to the newest session) | `{ sesion, indice, texto, total }` |
+| `/voz/ultima` | GET | `?sessionId=` (optional; defaults to the newest session) | `{ sesion, texto, indice, total, id, final }` |
 | `/voz/asr` | POST | raw WAV | `{ text, bytes }` |
 | `/voz/decir` | POST | `{ text, voz? }` | `audio/mpeg` |
 | `/voz/config` | GET | — | `{ config, ruta }` |
 | `/voz/config` | POST | the eight editable keys | `{ ok, config, ruta }` (writes `config.json`) |
+
+The `id` identifies the message and `final` marks the end of the turn; the client
+only reads replies marked final.
 
 `POST /voz/config` accepts `umbralVoz`, `minVozMs`, `silencioMs`,
 `umbralInterrupcion`, `interrupcionMs`, `graciaMs`, `esperaSinVozMs` and `voz`, and
@@ -285,16 +346,27 @@ silently ignores any other key; a numeric key given something that is not a numb
 dropped, so `NaN` never reaches the file.
 
 Limits and errors: `/voz/asr` answers `400` for a body under 1000 bytes and `500`
-when no key is found; `/voz/decir` answers `400` without `text` and silently
-truncates it to 4000 characters; `/voz/ultima` answers `404` with
+when no key is found; `/voz/decir` cleans the text with `paraLeer` and then silently
+truncates it to 4000 characters (it answers `400` without `text` or with only
+whitespace); `/voz/ultima` answers `404` with
 `{"error":"sin sesion"}` when there is no session; any method other than GET or POST
 on `/voz/config` gets `405`. Request bodies over 32 MiB (ASR), 1 MiB (`decir`) or
 64 KiB (`config`) are refused with `500`.
 
 The client polls every 500 ms (800 ms after a failed poll), compares the message
-`indice` rather than the text — so an answer identical to the previous one is still
-detected — and accepts it after three polls in a row with the same index (about
-1.5 s). It gives up after 180 s without a new reply.
+`id` (falling back to `indice`) rather than the text — so an answer identical to the
+previous one is still detected and a compaction that moves the index does not confuse
+it — and accepts it once the host marks it `final` and the same id and text come back
+in four polls (the first sets the mark and the next three confirm it; about 1.5 s from
+the first). At startup it reads a base; if it cannot, it shows `Error` with
+`base pendiente: …` and retries every 1.5 s instead of listening or watching for replies.
+Before submitting it reads a reliable base from `/voz/ultima` (up to three tries); if it
+cannot, it sends nothing and shows the error. It gives up the wait after 1800 s (30 min),
+shows `Error` with `sin respuesta`, and returns to listening, but it keeps watching and reads a late
+final response once when it arrives. If the host does not return `final` at all (an old
+host that was not restarted), it does not wait 30 min: it shows `host sin reiniciar:
+/voz/ultima no devuelve final` and keeps retrying. Each `/voz/ultima` request has a 5 s
+timeout; after five consecutive failures it shows the reason and returns to listening.
 
 ## Troubleshooting
 
@@ -305,13 +377,17 @@ show, clear the cache *and close the tab* (the installed Chrome app also keeps a
 service worker).
 
 **It appears but never answers.** Check `GET /voz/ultima`: it must return a
-non-empty `texto`. A 404 with `{"error":"sin sesion"}` only means there is no session
-yet; if the answer is HTML instead of JSON, the host half did not load — the host
-`.js` is only read at startup, so restart the harness.
+non-empty `texto` with `final: true`; text without `final` is not read. A 404 with
+`{"error":"sin sesion"}` only means there is no session yet; if the answer is HTML
+instead of JSON, the host half did not load — the host `.js` is only read at startup,
+so restart the harness. A missing `final` field means the host was not restarted: the
+pill says `host sin reiniciar: /voz/ultima no devuelve final`.
 
 **It answers but you hear nothing.** `POST /voz/decir` with `{"text":"hello"}`. If it
 fails, `python -m edge_tts` is not installed in the interpreter the harness uses, or
-`pythonEdge` points nowhere.
+`pythonEdge` points nowhere. When `/voz/decir` fails, the reply is not marked as read:
+the client shows `Error` with the reason and retries it on the next loop (listening again
+or with the microphone muted).
 
 **It talks to itself / cuts the answer.** Raise `umbralInterrupcion`, or `graciaMs`:
 with speakers instead of headphones this is the usual cause. Remember that the
@@ -326,7 +402,9 @@ press *Suggest* while speaking softly.
 demasiado larga: habla en trozos" instead of being sent in half; below `minVozMs` it
 is discarded as "fue muy corto: repite la frase"; after `esperaSinVozMs` (12 s) of
 silence it says "no te oí: acerca el micrófono o baja el umbral" and keeps listening,
-and an empty transcription shows "no entendí nada".
+and an empty transcription shows "no entendí nada". A transcription made only of CJK
+characters with no Latin letters (the usual ASR hallucination on silence) is treated
+as empty and shows the same message.
 
 ### Bluetooth headsets and dictation quality
 
@@ -359,6 +437,10 @@ The client-side patterns (composer slot registration, the VAD idea) were learned
 reading [`@gz2016/dsh-plugin-voice-loop`](https://github.com/ZG2017/dsh-plugin-voice-loop)
 (MIT). This plugin is an independent implementation with a different design: the host
 reads the conversation, the client only captures, submits and plays.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for the release history.
 
 ## License
 

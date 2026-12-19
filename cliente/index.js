@@ -13,7 +13,7 @@
 //
 // v3: los umbrales y tiempos vienen de /voz/config (guardados en config.json del
 // plugin) y hay un panel con MEDIDOR DE NIVEL en vivo para calibrarlos viendo tu
-// propia voz, además de barge-in (hablarle mientras piensa o habla le corta).
+// propia voz, además de barge-in solo mientras habla (durante «pensando» no se escucha).
 
 window.__ModuleLoader__.load({
   id: 'dsh-plugin-voz-propia',
@@ -44,6 +44,8 @@ window.__ModuleLoader__.load({
 
     // Tope de seguridad de una frase (una grabación sin pausa no puede crecer sin fin).
     var MAX_FRASE_MS = 30000
+    // Tope de una lectura de /voz/ultima: si el host no contesta, no se queda colgada.
+    var TIMEOUT_ULTIMA_MS = 5000
     var ultimoRefresco = 0 // ultima vez que se releyeron los ajustes del servidor
 
     function cargarAjustes() {
@@ -297,8 +299,54 @@ window.__ModuleLoader__.load({
 
     function pedirUltima() {
       var url = RUTA_ULTIMA + (sidGlobal ? '?sessionId=' + encodeURIComponent(sidGlobal) : '')
-      return fetch(url, { headers: { accept: 'application/json' } })
+      var control = null
+      var temporizador = null
+      var vencido = false
+      try {
+        if (typeof AbortController !== 'undefined') {
+          control = new AbortController()
+          temporizador = setTimeout(function () {
+            vencido = true
+            try { control.abort() } catch (e) {}
+          }, TIMEOUT_ULTIMA_MS)
+        }
+      } catch (e) { control = null }
+      return fetch(url, { headers: { accept: 'application/json' }, signal: control ? control.signal : undefined })
         .then(function (r) { if (!r.ok) throw new Error('ultima ' + r.status); return r.json() })
+        .then(function (j) {
+          if (temporizador) clearTimeout(temporizador)
+          return j
+        }, function (e) {
+          if (temporizador) clearTimeout(temporizador)
+          if (vencido) throw new Error('ultima: tiempo de espera agotado')
+          throw e
+        })
+    }
+
+    /** Marca de una respuesta para comparar por id (con índice de respaldo). */
+    function marcaDe(j) {
+      return {
+        id: j && j.id != null ? String(j.id) : null,
+        indice: j && typeof j.indice === 'number' ? j.indice : -1,
+      }
+    }
+
+    /** ¿j es posterior a la marca? Primero por id; si no hay id, por índice. */
+    function esRespuestaNueva(j, marca) {
+      if (!j) return false
+      var idJ = j.id != null ? String(j.id) : null
+      var idMarca = marca && marca.id != null ? String(marca.id) : null
+      if (idJ && idMarca) return idJ !== idMarca
+      if (idJ && !idMarca) return true
+      var indiceJ = typeof j.indice === 'number' ? j.indice : -1
+      var indiceMarca = marca && typeof marca.indice === 'number' ? marca.indice : -1
+      return indiceJ > indiceMarca
+    }
+
+    /** El host viejo no trae `final`: no se puede saber si el turno terminó. */
+    function hostSinFinal(j) {
+      return !!j && j.final === undefined &&
+        (String(j.texto || '').length > 0 || typeof j.indice === 'number')
     }
 
     // Diccionario de palabras técnicas -> lenguaje hablado. Se aplica antes que nada
@@ -381,9 +429,65 @@ window.__ModuleLoader__.load({
       return t
     }
 
-    /** Quita el marcado antes de sintetizar: la voz no debe leer asteriscos, tablas ni rutas. */
+    /** Prepara el texto para el host: conserva Markdown, pero protege código,
+     *  enlaces, imágenes y URLs para que números/diccionario no los estropeen. */
     function limpiarParaVoz(texto) {
       var t = String(texto || '')
+
+      // El host limpia Markdown. Aqui solo se protege codigo, enlaces, imagenes y
+      // URLs para que las reglas de numeros/diccionario no los estropeen; al final
+      // se restauran tal cual y el host hace la limpieza de verdad.
+      var guardados = []
+      function guardar(s) {
+        guardados.push(String(s))
+        return '\u0001G' + (guardados.length - 1) + '\u0001'
+      }
+      function guardarEnlaces(s) {
+        var salida = ''
+        var i = 0
+        while (i < s.length) {
+          var imagen = s[i] === '!' && s[i + 1] === '['
+          var abre = imagen ? i + 1 : i
+          if (s[abre] === '[') {
+            var j = abre + 1
+            var nivel = 1
+            while (j < s.length && nivel > 0) {
+              if (s[j] === '\\') { j += 2; continue }
+              if (s[j] === '[') nivel += 1
+              else if (s[j] === ']') nivel -= 1
+              if (nivel > 0) j += 1
+            }
+            if (nivel === 0 && s[j + 1] === '(') {
+              var k = j + 2
+              var nivelP = 1
+              while (k < s.length && nivelP > 0) {
+                if (s[k] === '\\') { k += 2; continue }
+                if (s[k] === '(') nivelP += 1
+                else if (s[k] === ')') nivelP -= 1
+                if (nivelP > 0) k += 1
+              }
+              if (nivelP === 0) {
+                salida += guardar(s.slice(i, k + 1))
+                i = k + 1
+                continue
+              }
+            }
+          }
+          salida += s[i]
+          i += 1
+        }
+        return salida
+      }
+
+      t = t.replace(/```[\s\S]*?```/g, function (m) { return guardar(m) })
+      t = t.replace(/~~~[\s\S]*?~~~/g, function (m) { return guardar(m) })
+      // Fences sin cerrar: llegan intactos al host, que los sustituye por «bloque de codigo».
+      t = t.replace(/```[\s\S]*$/g, function (m) { return guardar(m) })
+      t = t.replace(/~~~[\s\S]*$/g, function (m) { return guardar(m) })
+      t = t.replace(/`[^`\n]*`/g, function (m) { return guardar(m) })
+      t = guardarEnlaces(t)
+      t = t.replace(/https?:\/\/\S+/g, function (m) { return guardar(m) })
+      t = t.replace(/\bwww\.\S+/g, function (m) { return guardar(m) })
 
       // --- números -> palabras (solo horas, fechas y teléfonos) ---------------
       var UNIDADES = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve',
@@ -487,7 +591,7 @@ window.__ModuleLoader__.load({
         return partes[0] + ', ' + partes[1] + ' y ' + partes[2]
       }
 
-      // Rutas de Windows primero: "C:\Users\JM\rea\TAREAS.md" -> "TAREAS en rea".
+      // Rutas de Windows primero: "C:\Users\Ana\Documents\TAREAS.md" -> "TAREAS en Documents".
       // Los directorios intermedios admiten espacios ("Program Files"), que antes
       // partían la ruta y dejaban "Program en C: Files app…".
       t = t.replace(/\b[A-Za-z]:\\(?:[^\\:*?"<>|\r\n]+\\)*[^\\\s:*?"<>|]+/g, function (todo) {
@@ -498,13 +602,6 @@ window.__ModuleLoader__.load({
         if (!archivo) return ' '
         return ' ' + archivo.replace(/\.[A-Za-z0-9]{1,5}$/, '') + (padre ? ' en ' + padre : '') + ' '
       })
-      // Código, imágenes, enlaces y URLs ANTES de humanizar: si no, el diccionario
-      // traduce dentro de una URL y deja residuos ("un enlace documento guia").
-      t = t.replace(/```[\s\S]*?```/g, ' ') // bloques de código
-      t = t.replace(/`([^`]*)`/g, '$1') // código en línea
-      t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, ' ') // imágenes
-      t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1') // enlaces: queda el texto
-      t = t.replace(/https?:\/\/\S+/g, ' un enlace ') // direcciones sueltas
       // El diccionario es español: en inglés solo se limpian rutas, archivos y funciones.
       var enEspanol = /^es/i.test(String(ajustes.voz || ''))
       t = humanizar(t, enEspanol) // nombres técnicos -> lenguaje llano
@@ -562,28 +659,32 @@ window.__ModuleLoader__.load({
         t = t.replace(/(\d)\s*\*\s*(?=\d)/g, '$1 por ')
       }
 
-      t = t.replace(/^\s{0,3}#{1,6}\s*/gm, '') // títulos
-      t = t.replace(/(\*\*|__)(.*?)\1/g, '$2') // negrita
-      t = t.replace(/\*([^*\n]+)\*/g, '$1') // cursiva con asteriscos
-      // Cursiva con guion bajo solo FUERA de palabra: "no_quiero_eso" no es cursiva.
-      t = t.replace(/(?<![\w])_([^_\n]+)_(?![\w])/g, '$1')
-      t = t.replace(/_+/g, ' ') // guiones bajos internos: separador, no marca
-      t = t.replace(/^\s*[-*+]\s+/gm, '') // viñetas
-      t = t.replace(/^\s*\d+[.)]\s+/gm, '') // listas numeradas
-      t = t.replace(/^\s*\|.*\|\s*$/gm, ' ') // filas de tabla
-      t = t.replace(/^\s*[-:|\s]{3,}$/gm, ' ') // separadores de tabla
-      t = t.replace(/[*_`#>~|\\]/g, ' ') // restos de marcado
-      t = t.replace(/[ \t]+/g, ' ')
-      t = t.replace(/\s*\n\s*/g, '. ')
-      t = t.replace(/\.\s*\./g, '.')
+      // Se restauran código, enlaces, imágenes y URLs tal como llegaron: el host
+      // limpiará tablas, énfasis, viñetas, fences y símbolos. Marcador multichar
+      // con índice numérico; cada índice se expande una vez y se corta si repite.
+      var expandidos = new Set()
+      while (true) {
+        var antes = t
+        var usados = new Set()
+        t = t.replace(/\u0001G(\d+)\u0001/g, function (m, i) {
+          var n = Number(i)
+          if (n < 0 || n >= guardados.length) return m
+          if (expandidos.has(n)) return m
+          usados.add(n)
+          return guardados[n]
+        })
+        usados.forEach(function (n) { expandidos.add(n) })
+        if (t === antes) break
+      }
       return t.trim()
     }
 
     function pedirVoz(texto) {
       var limpio = limpiarParaVoz(texto)
-      // Si al quitar tablas y código no queda nada que decir, al menos se avisa:
-      // mejor eso que un silencio que parece un fallo.
-      if (!limpio) limpio = 'Te lo dejo escrito en el chat.'
+      // Si no queda nada que decir, al menos se avisa: mejor eso que un silencio
+      // que parece un fallo. El host tiene el mismo fallback si la limpieza final
+      // deja vacío el texto.
+      if (!limpio) limpio = /^es/i.test(String(ajustes.voz || '')) ? 'Te lo dejo escrito en el chat.' : 'I left it in the chat.'
       return fetch(RUTA_DECIR, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -639,33 +740,69 @@ window.__ModuleLoader__.load({
     /**
      * Espera la respuesta NUEVA del agente.
      *
-     * Se compara el `indice` del mensaje (lo devuelve el host), no el texto: así una
-     * respuesta idéntica a la anterior no se queda esperando, y un fallo puntual de
-     * /voz/ultima no hace que se relea la respuesta vieja. Se exige que el texto se
-     * repita varias veces seguidas para no empezar a hablar a media frase.
+     * Se compara el `id` del mensaje (con el `indice` como respaldo), no el texto:
+     * así una respuesta idéntica a la anterior no se queda esperando, la compactación
+     * no despista la identidad y un fallo puntual de /voz/ultima no hace que se relea
+     * la respuesta vieja. Se exige que el mensaje sea `final` (el turno ya terminó) y
+     * que el texto se repita varias veces seguidas para no hablar a media frase.
      */
-    function esperarRespuesta(base, motivoAborto) {
+    function esperarRespuesta(base, motivoAborto, alTic) {
       var inicio = Date.now()
-      var ultimoIndice = -1
-      var ultimoTexto = ''
-      var estable = 0
-      var baseIndice = base && typeof base.indice === 'number' ? base.indice : -1
       return new Promise(function (resolver, rechazar) {
+        var terminado = false
+        var ultimaClave = null
+        var ultimoTexto = ''
+        var estable = 0
+        var errores = 0
+        // Vigilante independiente: el tope vence aunque haya una petición en vuelo.
+        var vigilante = setTimeout(function () {
+          if (terminado) return
+          terminado = true
+          rechazar(new Error('sin respuesta'))
+        }, 1800000)
+        function acabar(fn, valor) {
+          if (terminado) return
+          terminado = true
+          clearTimeout(vigilante)
+          fn(valor)
+        }
+        // Avisa del tiempo que lleva esperando, si la espera sigue en pie.
+        function tic() {
+          if (typeof alTic !== 'function') return
+          try { alTic(Math.max(0, Math.round((Date.now() - inicio) / 1000))) } catch (e) {}
+        }
         function latido() {
+          if (terminado) return
           var motivo = motivoAborto ? motivoAborto() : null
-          if (motivo) return rechazar(new Error(motivo))
+          if (motivo) return acabar(rechazar, new Error(motivo))
           pedirUltima().then(function (j) {
-            var indice = typeof j.indice === 'number' ? j.indice : -1
-            var texto = String(j.texto || '')
-            if (texto && indice > baseIndice) {
-              if (indice === ultimoIndice && texto === ultimoTexto) estable += 1
-              else { estable = 0; ultimoIndice = indice; ultimoTexto = texto }
-              if (estable >= 3) return resolver(texto) // ~1,5 s con el mismo texto
+            if (terminado) return
+            errores = 0
+            var id = j && j.id != null ? String(j.id) : null
+            var indice = j && typeof j.indice === 'number' ? j.indice : -1
+            var clave = id != null ? id : 'i:' + indice
+            var texto = String((j && j.texto) || '')
+            // Con el host viejo (sin `final`) no se espera 30 min en silencio: se
+            // avisa y se vuelve a escuchar para que el usuario reinicie el harness.
+            if (hostSinFinal(j)) return acabar(rechazar, new Error('host sin reiniciar: /voz/ultima no devuelve final'))
+            // Un mensaje intermedio (con tool-call) no es la respuesta: solo se
+            // resuelve cuando el host marca el turno como terminado. Se compara
+            // por id (con el índice de respaldo) para sobrevivir a compactaciones.
+            if (j && j.final === true && texto && esRespuestaNueva(j, base)) {
+              if (clave === ultimaClave && texto === ultimoTexto) estable += 1
+              else { estable = 0; ultimaClave = clave; ultimoTexto = texto }
+              if (estable >= 3) return acabar(resolver, j) // ~1,5 s con el mismo texto
             }
-            if (Date.now() - inicio > 180000) return rechazar(new Error('sin respuesta'))
+            if (Date.now() - inicio > 1800000) return acabar(rechazar, new Error('sin respuesta'))
+            tic()
             setTimeout(latido, 500)
-          }).catch(function () {
-            if (Date.now() - inicio > 180000) return rechazar(new Error('sin respuesta'))
+          }).catch(function (e) {
+            if (terminado) return
+            errores += 1
+            // Varios fallos seguidos: que se vea el motivo en vez de esperar 30 min.
+            if (errores >= 5) return acabar(rechazar, new Error('no pude leer /voz/ultima: ' + String((e && e.message) || e)))
+            if (Date.now() - inicio > 1800000) return acabar(rechazar, new Error('sin respuesta'))
+            tic()
             setTimeout(latido, 800)
           })
         }
@@ -700,13 +837,14 @@ window.__ModuleLoader__.load({
     /**
      * Reproduce el audio y, a la vez, escucha si le hablas para cortarlo.
      * `alCancelar` (opcional) recibe una función para cancelar desde fuera (botón ✕).
+     * `sinMicro` evita abrir el micrófono (se usa al leer con el micro apagado).
      */
-    function reproducir(blob, motivoAborto, registrarCancelacion) {
+    function reproducir(blob, motivoAborto, registrarCancelacion, sinMicro) {
       return new Promise(function (resolver) {
         var url = URL.createObjectURL(blob)
         var el = new Audio(url)
         var terminado = false
-        var monitor = vigilarInterrupcion()
+        var monitor = sinMicro ? null : vigilarInterrupcion()
         var vigia = setInterval(function () {
           if (motivoAborto && motivoAborto()) acabar(true)
         }, 200)
@@ -715,7 +853,7 @@ window.__ModuleLoader__.load({
           if (terminado) return
           terminado = true
           clearInterval(vigia)
-          try { monitor.detener() } catch (e) {}
+          try { if (monitor) monitor.detener() } catch (e) {}
           if (interrumpido) { try { el.pause() } catch (e) {} }
           try { URL.revokeObjectURL(url) } catch (e) {}
           if (registrarCancelacion) registrarCancelacion(null)
@@ -728,7 +866,7 @@ window.__ModuleLoader__.load({
 
         el.onended = function () { acabar(false) }
         el.onerror = function () { acabar(false) }
-        monitor.promesa.then(function (detectado) { if (detectado) acabar(true) })
+        if (monitor) monitor.promesa.then(function (detectado) { if (detectado) acabar(true) })
         // Primero se elige la salida (auriculares, altavoces…), luego se reproduce.
         aplicarSalida(el).then(function () {
           var p = el.play()
@@ -804,7 +942,11 @@ window.__ModuleLoader__.load({
       })
       var activo = React.useRef(false)
       var sordoRef = React.useRef(false) // no escucha (micrófono apagado)
-      var baseSordoRef = React.useRef(null) // ultima respuesta oida con el mic apagado
+      var baseSordoRef = React.useRef(null) // marca de la ultima respuesta consumida con el mic apagado
+      var ultimoIdLeidoRef = React.useRef(null) // marca de la ultima respuesta final ya leida
+      var respuestaEnCursoRef = React.useRef(null) // respuesta cuya voz se esta pidiendo/leyendo
+      var respuestaTardiaRef = React.useRef(null) // respuesta final vista mientras se escucha
+      var grabandoRef = React.useRef(false) // hay una frase en curso
       var vozRef = React.useRef(true) // puede hablar
       var [sordo, setSordo] = React.useState(false)
       var [vozOn, setVozOn] = React.useState(true)
@@ -928,6 +1070,15 @@ window.__ModuleLoader__.load({
           try { abortarAsr.current.abort() } catch (e) {}
           abortarAsr.current = null
         }
+        // Una respuesta tardía pendiente no puede sobrevivir al ✕.
+        respuestaTardiaRef.current = null
+        // La respuesta cuya voz se estaba pidiendo/reproduciendo queda descartada:
+        // se marca como consumida para que al reanudar no se vuelva a leer.
+        if (respuestaEnCursoRef.current) {
+          ultimoIdLeidoRef.current = respuestaEnCursoRef.current
+          baseSordoRef.current = respuestaEnCursoRef.current
+          respuestaEnCursoRef.current = null
+        }
         setEstado('apagado')
         ponerDetalle('')
       }
@@ -936,7 +1087,12 @@ window.__ModuleLoader__.load({
         var nuevo = !sordoRef.current
         sordoRef.current = nuevo
         setSordo(nuevo)
-        baseSordoRef.current = null
+        // Al apagar el micro no se pierde lo ya leido: la base es la ultima
+        // respuesta consumida, no null (asi no se relee ni se traga la que llegue).
+        if (nuevo) {
+          baseSordoRef.current = ultimoIdLeidoRef.current
+          respuestaTardiaRef.current = null
+        }
         ponerDetalle(nuevo ? 'micrófono apagado (no te escucho)' : 'te escucho')
       }
 
@@ -947,7 +1103,148 @@ window.__ModuleLoader__.load({
         ponerDetalle(nuevo ? 'voz activada' : 'voz apagada (solo escribo)')
       }
 
+      /**
+       * Lee una respuesta final y la marca (por id) para no repetirla. Se usa al
+       * pasar a sordo y para las respuestas que llegan mientras se escucha.
+       */
+      async function leerRespuesta(j, miGen, sinMicro) {
+        if (!j) return
+        if (!activo.current || miGen !== generacion.current) return
+        var marca = marcaDe(j)
+        var previaUltimo = ultimoIdLeidoRef.current
+        var previaSordo = baseSordoRef.current
+        var previaTardia = respuestaTardiaRef.current
+        var previaEnCurso = respuestaEnCursoRef.current
+        function marcar() {
+          ultimoIdLeidoRef.current = marca
+          baseSordoRef.current = marca
+          respuestaTardiaRef.current = null
+          respuestaEnCursoRef.current = null
+        }
+        if (!vozRef.current) {
+          // Sin voz no hay TTS que pueda fallar: la respuesta se da por leída.
+          marcar()
+          setEstado(sordoRef.current ? 'sordo' : 'escuchando')
+          ponerDetalle('voz apagada: respuesta solo escrita')
+          await esperar(600)
+          return
+        }
+        var enSordo = !!sinMicro || sordoRef.current
+        setEstado('hablando')
+        ponerDetalle(enSordo ? 'leyendo la respuesta (sin micrófono)' : 'respondiendo (háblame para cortar)')
+        var audio = null
+        try {
+          // La respuesta en curso se registra antes de sintetizar: si llega un ✕,
+          // parar() la marcará como descartada y no se releerá al reanudar.
+          respuestaEnCursoRef.current = marca
+          audio = await pedirVoz(String(j.texto || ''))
+          if (!activo.current || miGen !== generacion.current) {
+            respuestaEnCursoRef.current = null
+            return
+          }
+          // El TTS ya respondió: se marca para no repetirla. Si el TTS falla, se
+          // restauran las marcas y la respuesta queda pendiente para reintentarla.
+          marcar()
+          await reproducir(audio, function () {
+            if (!activo.current || miGen !== generacion.current) return 'cancelado'
+            if (!vozRef.current) return 'voz apagada'
+            if (!enSordo && sordoRef.current) return 'sordo'
+            return null
+          }, function (fn) { cancelarActual.current = fn }, enSordo)
+        } catch (e) {
+          if (!activo.current || miGen !== generacion.current) {
+            // ✕ durante el TTS: parar() ya avanzó las marcas; no se restauran.
+            respuestaEnCursoRef.current = null
+            return
+          }
+          ultimoIdLeidoRef.current = previaUltimo
+          baseSordoRef.current = previaSordo
+          respuestaTardiaRef.current = previaTardia
+          respuestaEnCursoRef.current = previaEnCurso
+          throw e
+        }
+        if (!activo.current || miGen !== generacion.current) return
+      }
+
+      /**
+       * Mientras se escucha, sondea /voz/ultima por si llega una respuesta final
+       * nueva (p. ej. después del tope de 30 min o un segundo mensaje final).
+       * Devuelve la función que lo para; no toca el micrófono ni reproduce audio.
+       */
+      function vigilarRespuestas(miGen) {
+        var parado = false
+        var temporizador = null
+        var errores = 0
+        var avisoError = false
+        function paso() {
+          if (parado || !activo.current || miGen !== generacion.current) return
+          pedirUltima().then(function (j) {
+            if (parado || !activo.current || miGen !== generacion.current) return
+            errores = 0
+            // Host sin reiniciar: no se espera a que aparezca un `final` que nunca
+            // llega; se avisa y se reintenta, sin dejar de escuchar.
+            if (hostSinFinal(j)) {
+              avisoError = true
+              setEstado('error')
+              ponerDetalle('host sin reiniciar: /voz/ultima no devuelve final')
+              temporizador = setTimeout(paso, 2500)
+              return
+            }
+            if (avisoError) {
+              avisoError = false
+              if (!grabandoRef.current) { setEstado('escuchando'); ponerDetalle('te escucho') }
+            }
+            if (j && j.final === true && String(j.texto || '') && esRespuestaNueva(j, ultimoIdLeidoRef.current)) {
+              parado = true
+              respuestaTardiaRef.current = j
+              return
+            }
+            temporizador = setTimeout(paso, 1000)
+          }).catch(function (e) {
+            if (parado || !activo.current || miGen !== generacion.current) return
+            errores += 1
+            if (errores >= 5) {
+              errores = 0
+              avisoError = true
+              setEstado('error')
+              ponerDetalle('no pude leer /voz/ultima: ' + String((e && e.message) || e))
+              temporizador = setTimeout(paso, 2500)
+              return
+            }
+            temporizador = setTimeout(paso, 1500)
+          })
+        }
+        temporizador = setTimeout(paso, 1000)
+        return function () {
+          parado = true
+          if (temporizador) clearTimeout(temporizador)
+        }
+      }
+
       async function bucle(miGen) {
+        var baseDeTurno = null
+        var erroresSordo = 0
+        // Base inicial: lo que ya estaba en el chat antes de arrancar no se lee.
+        // Si falla, se reintenta con espera y aviso: sin base no se arranca la vigilancia.
+        while (activo.current && miGen === generacion.current && ultimoIdLeidoRef.current === null) {
+          try {
+            var inicial = await pedirUltima()
+            if (!activo.current || miGen !== generacion.current) return
+            if (inicial) {
+              ultimoIdLeidoRef.current = marcaDe(inicial)
+              if (baseSordoRef.current === null) baseSordoRef.current = marcaDe(inicial)
+            }
+          } catch (e) {
+            if (!activo.current || miGen !== generacion.current) return
+            setEstado('error')
+            ponerDetalle('base pendiente: ' + String((e && e.message) || e).slice(0, 60))
+          }
+          if (ultimoIdLeidoRef.current === null) {
+            await esperar(1500)
+            if (!activo.current || miGen !== generacion.current) return
+          }
+        }
+        if (!activo.current || miGen !== generacion.current) return
         while (activo.current && miGen === generacion.current) {
           // Releer los ajustes del servidor cada pocos segundos: así se puede afinar la
           // sensibilidad sin recargar la página (antes se quedaba con los del arranque).
@@ -955,38 +1252,81 @@ window.__ModuleLoader__.load({
             ultimoRefresco = Date.now()
             try { await cargarAjustes() } catch (e) {}
           }
+          baseDeTurno = null
           if (sordoRef.current) {
             // Micrófono apagado, pero la voz sigue: si aparece una respuesta nueva
-            // (porque JM escribió o dictó), se lee igual. Se compara el ÍNDICE del
-            // mensaje, no el texto: si dos respuestas son idénticas, la segunda
-            // también debe leerse.
+            // (porque JM escribió o dictó), se lee igual. Se compara por id (con el
+            // índice de respaldo): dos respuestas idénticas siguen siendo dos.
             setEstado('sordo')
             try {
               var ult = await pedirUltima()
+              if (!activo.current || miGen !== generacion.current) return
+              erroresSordo = 0
               var textoUlt = String((ult && ult.texto) || '')
-              var indiceUlt = typeof ult.indice === 'number' ? ult.indice : -1
               if (baseSordoRef.current === null) {
-                baseSordoRef.current = indiceUlt
-              } else if (indiceUlt > baseSordoRef.current && textoUlt) {
-                baseSordoRef.current = indiceUlt
-                if (vozRef.current) {
-                  setEstado('hablando'); ponerDetalle('leyendo la respuesta')
-                  var audioSordo = await pedirVoz(textoUlt)
-                  await reproducir(audioSordo, function () { return motivoAborto(miGen) || (!vozRef.current ? 'voz apagada' : null) }, function (fn) { cancelarActual.current = fn })
-                }
+                baseSordoRef.current = marcaDe(ult)
+                if (ultimoIdLeidoRef.current === null) ultimoIdLeidoRef.current = marcaDe(ult)
               }
-            } catch (e) {}
+              if (hostSinFinal(ult)) {
+                setEstado('error')
+                ponerDetalle('host sin reiniciar: /voz/ultima no devuelve final')
+                await esperar(2500)
+                if (!activo.current || miGen !== generacion.current) return
+              } else if (ult && ult.final === true && textoUlt && esRespuestaNueva(ult, baseSordoRef.current)) {
+                try {
+                  await leerRespuesta(ult, miGen, true)
+                } catch (e) {
+                  if (!activo.current || miGen !== generacion.current) return
+                  setEstado('error'); ponerDetalle(String((e && e.message) || e).slice(0, 80))
+                  await esperar(2500)
+                }
+                if (!activo.current || miGen !== generacion.current) return
+              }
+            } catch (e) {
+              if (!activo.current || miGen !== generacion.current) return
+              erroresSordo += 1
+              if (erroresSordo >= 5) {
+                erroresSordo = 0
+                setEstado('error'); ponerDetalle('no pude leer /voz/ultima: ' + String((e && e.message) || e))
+                await esperar(2500)
+                if (!activo.current || miGen !== generacion.current) return
+              }
+            }
             await esperar(1200)
+            if (!activo.current || miGen !== generacion.current) return
             continue
           }
           try {
             setEstado('escuchando')
             ponerDetalle('te escucho')
-            var frase = await grabarFrase(function (e) {
-              setEstado(e === 'grabando' ? 'grabando' : 'escuchando')
-              ponerDetalle(e === 'grabando' ? 'te oigo…' : 'te escucho')
-            }, function () { return motivoAborto(miGen) })
-            if (!activo.current) return
+            grabandoRef.current = false
+            // Mientras se espera voz también se vigilan respuestas finales nuevas.
+            var pararVigilancia = ultimoIdLeidoRef.current ? vigilarRespuestas(miGen) : function () {}
+            var frase = null
+            try {
+              frase = await grabarFrase(function (e) {
+                grabandoRef.current = e === 'grabando'
+                setEstado(e === 'grabando' ? 'grabando' : 'escuchando')
+                ponerDetalle(e === 'grabando' ? 'te oigo…' : 'te escucho')
+              }, function () {
+                var motivo = motivoAborto(miGen)
+                if (motivo) return motivo
+                // Si llega una respuesta tardía mientras no hay frase en curso, se
+                // corta la espera de voz para poder leerla sin dos micrófonos.
+                if (respuestaTardiaRef.current && !grabandoRef.current) return 'tardia'
+                return null
+              })
+            } finally {
+              pararVigilancia()
+              grabandoRef.current = false
+            }
+            if (!activo.current || miGen !== generacion.current) return
+            // Si la respuesta llegó mientras JM hablaba, se lee antes de transcribir
+            // la frase: así no se pierde ni se pisa el micrófono.
+            if (respuestaTardiaRef.current) {
+              await leerRespuesta(respuestaTardiaRef.current, miGen, sordoRef.current)
+              if (!activo.current || miGen !== generacion.current) return
+            }
             if (sordoRef.current) continue
 
             setEstado('pensando'); ponerDetalle('transcribiendo…')
@@ -1010,7 +1350,23 @@ window.__ModuleLoader__.load({
             }
             if (!texto) { ponerDetalle('no entendí nada'); await esperar(700); continue }
 
-            var base = await pedirUltima().catch(function () { return { texto: '', indice: -1 } })
+            // La base debe ser fiable: sin ella no se envía, porque se leería la
+            // respuesta anterior. Se reintenta con espera corta y, si sigue
+            // fallando, se muestra el motivo sin llamar a submit().
+            var base = null
+            var motivoBase = ''
+            for (var intentoBase = 0; intentoBase < 3 && !base; intentoBase++) {
+              try {
+                var posibleBase = await pedirUltima()
+                if (posibleBase && typeof posibleBase.indice === 'number') base = posibleBase
+                else motivoBase = 'respuesta de /voz/ultima sin índice'
+              } catch (e) { motivoBase = String((e && e.message) || e) }
+              if (!base && intentoBase < 2) await esperar(400)
+            }
+            if (!base) throw new Error('no pude leer la respuesta base: ' + (motivoBase || 'sin conexión'))
+            baseDeTurno = base
+            // Si no había base inicial, la primera respuesta válida sirve de marca.
+            if (ultimoIdLeidoRef.current === null) ultimoIdLeidoRef.current = marcaDe(base)
             var acciones = props.inputActions
             if (!acciones || !acciones.setDraft || !acciones.submit) throw new Error('sin inputActions')
             // La cancelación también puede llegar mientras se pide el índice base.
@@ -1026,25 +1382,52 @@ window.__ModuleLoader__.load({
             // Durante el «pensando» NO se escucha a propósito: así una tarea no se
             // interrumpe a media respuesta (decisión de JM). Solo se puede cortar la
             // voz mientras está sonando.
-            var respuesta = await esperarRespuesta(base, function () { return motivoAborto(miGen) })
-            if (!activo.current) return
-            if (sordoRef.current) continue
-
-            if (!vozRef.current) {
-              setEstado('escuchando')
-              ponerDetalle('voz apagada: respuesta solo escrita')
-              await esperar(600)
+            var ultimaSeg = -1
+            var respuesta = await esperarRespuesta(base, function () { return motivoAborto(miGen) }, function (seg) {
+              if (!activo.current || miGen !== generacion.current) return
+              if (seg === ultimaSeg) return
+              ultimaSeg = seg
+              ponerDetalle('«' + texto.slice(0, 40) + '» · esperando ' + seg + ' s')
+            })
+            if (!activo.current || miGen !== generacion.current) return
+            if (sordoRef.current) {
+              // El micro se apagó justo al llegar la respuesta: conservar la base
+              // del turno para que la rama sordo la lea en su primer sondeo.
+              if (baseDeTurno) {
+                baseSordoRef.current = marcaDe(baseDeTurno)
+                ultimoIdLeidoRef.current = marcaDe(baseDeTurno)
+              }
               continue
             }
-
-            setEstado('hablando'); ponerDetalle('respondiendo (háblame para cortar)')
-            var audio = await pedirVoz(respuesta)
-            await reproducir(audio, function () { return motivoAborto(miGen) || (!vozRef.current ? 'voz apagada' : null) }, function (fn) { cancelarActual.current = fn })
+            await leerRespuesta(respuesta, miGen, false)
+            if (!activo.current || miGen !== generacion.current) return
           } catch (e) {
             var m = String((e && e.message) || e)
             // Cancelado por el usuario (✕ o reinicio del bucle): se sale en silencio.
             if (/cancelado/i.test(m)) return
-            if (/mudo|sordo/i.test(m)) { setEstado('sordo'); await esperar(250); continue }
+            if (/tardia/i.test(m)) {
+              if (respuestaTardiaRef.current) {
+                try {
+                  await leerRespuesta(respuestaTardiaRef.current, miGen, sordoRef.current)
+                } catch (e) {
+                  if (!activo.current || miGen !== generacion.current) return
+                  setEstado('error'); ponerDetalle(String((e && e.message) || e).slice(0, 80))
+                  await esperar(2500)
+                }
+                if (!activo.current || miGen !== generacion.current) return
+              }
+              continue
+            }
+            if (/mudo|sordo/i.test(m)) {
+              // Si se apagó el micro con un envío ya hecho, la base es la previa al
+              // envío, no null; así se lee la respuesta que llegue justo después.
+              if (baseDeTurno) {
+                baseSordoRef.current = marcaDe(baseDeTurno)
+                ultimoIdLeidoRef.current = marcaDe(baseDeTurno)
+              }
+              respuestaTardiaRef.current = null
+              setEstado('sordo'); await esperar(250); continue
+            }
             if (/voz apagada/i.test(m)) { await esperar(300); continue }
             // Que se vea el motivo: antes volvía a «te escucho» y parecía colgado.
             if (/no se oyó voz/i.test(m)) { ponerDetalle('no te oí: acerca el micrófono o baja el umbral'); await esperar(500); continue }
@@ -1065,6 +1448,8 @@ window.__ModuleLoader__.load({
         generacion.current += 1
         var miGen = generacion.current
         activo.current = true
+        // Una tardía de la sesión anterior no debe sonar al reanudar.
+        respuestaTardiaRef.current = null
         bucle(miGen)
       }
 
